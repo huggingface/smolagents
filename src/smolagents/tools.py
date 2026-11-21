@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import inspect
 import json
+import linecache
 import logging
 import os
 import sys
@@ -572,7 +574,10 @@ class Tool(BaseTool):
     def from_code(cls, tool_code: str, **kwargs):
         module = types.ModuleType("dynamic_tool")
 
-        exec(tool_code, module.__dict__)
+        # Register the code in linecache, so that `inspect` can retrieve the source of the tool's methods
+        filename = f"<dynamic_tool_{hashlib.sha256(tool_code.encode()).hexdigest()}>"
+        linecache.cache[filename] = (len(tool_code), None, tool_code.splitlines(keepends=True), filename)
+        exec(compile(tool_code, filename, "exec"), module.__dict__)
 
         # Find the Tool subclass
         tool_class = next(
@@ -586,6 +591,18 @@ class Tool(BaseTool):
 
         if tool_class is None:
             raise ValueError("No Tool subclass found in the code.")
+
+        # The module is not importable, so `inspect` cannot retrieve the source of the class itself
+        class_node = next(
+            (
+                node
+                for node in ast.walk(ast.parse(tool_code))
+                if isinstance(node, ast.ClassDef) and node.name == tool_class.__name__
+            ),
+            None,
+        )
+        if class_node is not None:
+            tool_class.__source__ = ast.get_source_segment(tool_code, class_node, padded=True)
 
         if not isinstance(tool_class.inputs, dict):
             tool_class.inputs = ast.literal_eval(tool_class.inputs)

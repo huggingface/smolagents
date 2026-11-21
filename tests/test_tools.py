@@ -606,6 +606,34 @@ class TestTool:
         test_input = "Hello, world!"
         assert recreated_tool(test_input) == test_input.upper()
 
+    @pytest.mark.parametrize("fixture_name", ["boolean_default_tool_class", "boolean_default_tool_function"])
+    def test_tool_from_dict_can_be_serialized_again(self, fixture_name, request, tmp_path):
+        """Test that a tool created from its code can be converted to dict and saved again"""
+        tool_dict = request.getfixturevalue(fixture_name).to_dict()
+        recreated_tool = Tool.from_dict(tool_dict)
+        assert recreated_tool.to_dict() == tool_dict
+        recreated_tool.save(tmp_path, make_gradio_app=False)
+        assert (tmp_path / "tool.py").read_text(encoding="utf-8") == tool_dict["code"]
+
+    def test_tool_from_code_invalid_tool_raises_validation_error_when_serialized(self):
+        """Test that a tool created from code that cannot be saved reports the validation error"""
+        tool_code = dedent("""
+            from smolagents import Tool
+
+            class ComplexAttributeTool(Tool):
+                name = "complex_attribute_tool"
+                description = "A tool with a class attribute that is not a literal"
+                inputs = {}
+                output_type = "string"
+                prefix = str(1)
+
+                def forward(self) -> str:
+                    return self.prefix
+            """)
+        tool = Tool.from_code(tool_code)
+        with pytest.raises(ValueError, match="Complex attributes should be defined in __init__.*prefix"):
+            tool.to_dict()
+
     def test_tool_from_dict_invalid(self):
         # Missing code key
         with pytest.raises(ValueError) as e:
