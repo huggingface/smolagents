@@ -1197,6 +1197,106 @@ class TestTransformersModel:
             assert mocks["transformers.AutoProcessor.from_pretrained"].call_args.args == ("test-model",)
             assert mocks["transformers.AutoProcessor.from_pretrained"].call_args.kwargs == {"trust_remote_code": True}
 
+    @staticmethod
+    def _make_mock_transformers_model(generate_fn):
+        from types import SimpleNamespace
+
+        from transformers import TextIteratorStreamer
+
+        prompt_tensor = SimpleNamespace(shape=(1, 4))
+        prompt_tensor.to = lambda device: prompt_tensor
+        tokenizer = SimpleNamespace(
+            apply_chat_template=lambda *args, **kwargs: prompt_tensor,
+            decode=lambda *args, **kwargs: "",
+        )
+        model = TransformersModel.__new__(TransformersModel)
+        model.flatten_messages_as_text = True
+        model.tool_name_key = "name"
+        model.tool_arguments_key = "arguments"
+        model.kwargs = {}
+        model.model_id = "test-model"
+        model._is_vlm = False
+        model.apply_chat_template_kwargs = {}
+        model.tokenizer = tokenizer
+        model.model = SimpleNamespace(device="cpu", generate=generate_fn)
+        model.streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
+        return model
+
+    def test_generate_stream_propagates_generation_error(self):
+        def failing_generate(**kwargs):
+            raise RuntimeError("CUDA out of memory")
+
+        model = self._make_mock_transformers_model(failing_generate)
+        deltas = []
+        with pytest.raises(RuntimeError, match="CUDA out of memory"):
+            for delta in model.generate_stream([{"role": "user", "content": "hi"}]):
+                deltas.append(delta)
+        assert deltas == []
+
+    def test_generate_stream_propagates_mid_stream_error(self):
+        def failing_mid_stream(streamer, **kwargs):
+            streamer.on_finalized_text("hello", stream_end=False)
+            raise RuntimeError("mid-stream failure")
+
+        model = self._make_mock_transformers_model(failing_mid_stream)
+        deltas = []
+        with pytest.raises(RuntimeError, match="mid-stream failure"):
+            for delta in model.generate_stream([{"role": "user", "content": "hi"}]):
+                deltas.append(delta.content)
+        assert deltas == ["hello"]
+
+    def test_generate_stream_early_close_does_not_leak_to_next_call(self):
+        import threading
+
+        call_count = {"n": 0}
+        closed_event = threading.Event()
+        first_finished = threading.Event()
+
+        def two_call_generate(streamer, **kwargs):
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                streamer.on_finalized_text("old-1", stream_end=False)
+                closed_event.wait(timeout=2.0)
+                streamer.on_finalized_text("old-2", stream_end=False)
+                streamer.on_finalized_text("old-3", stream_end=True)
+                first_finished.set()
+            else:
+                streamer.on_finalized_text("new-1", stream_end=False)
+                streamer.on_finalized_text("new-2", stream_end=True)
+
+        model = self._make_mock_transformers_model(two_call_generate)
+        gen1 = model.generate_stream([{"role": "user", "content": "first"}])
+        assert next(gen1).content == "old-1"
+        closed_event.set()
+        gen1.close()
+        assert first_finished.wait(timeout=2.0)
+
+        deltas2 = [delta.content for delta in model.generate_stream([{"role": "user", "content": "second"}])]
+        assert deltas2 == ["new-1", "new-2"]
+
+    def test_generate_stream_early_close_triggers_stopping_criteria(self):
+        import time
+
+        observed = {"criteria_len": 0, "cancelled": False}
+
+        def cancellable_generate(streamer, stopping_criteria, **kwargs):
+            observed["criteria_len"] = len(stopping_criteria)
+            streamer.on_finalized_text("tok-1", stream_end=False)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                if stopping_criteria[-1](None, None):
+                    observed["cancelled"] = True
+                    return
+                time.sleep(0.01)
+
+        model = self._make_mock_transformers_model(cancellable_generate)
+        gen = model.generate_stream([{"role": "user", "content": "hi"}], stop_sequences=["END"])
+        assert next(gen).content == "tok-1"
+        gen.close()
+
+        assert observed["criteria_len"] == 2
+        assert observed["cancelled"] is True
+
 
 def test_get_clean_message_list_basic():
     messages = [

@@ -21,7 +21,7 @@ from collections.abc import Generator
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from enum import Enum
-from threading import Thread
+from threading import Event, Thread
 from typing import TYPE_CHECKING, Any
 
 from .monitoring import TokenUsage
@@ -1116,6 +1116,8 @@ class TransformersModel(Model):
     ) -> Generator[ChatMessageStreamDelta]:
         if response_format is not None:
             raise ValueError("Transformers does not support structured outputs, use VLLMModel for this.")
+        from transformers import StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
+
         generation_kwargs = self._prepare_completion_args(
             messages=messages,
             stop_sequences=stop_sequences,
@@ -1127,25 +1129,59 @@ class TransformersModel(Model):
         # Get prompt token count once
         count_prompt_tokens = generation_kwargs["inputs"].shape[1]  # type: ignore
 
+        # Use a fresh streamer per call so an aborted or failed stream cannot leak tokens or stop signals
+        model_tokenizer = self.processor.tokenizer if hasattr(self, "processor") else self.tokenizer
+        streamer = TextIteratorStreamer(model_tokenizer, skip_prompt=True, skip_special_tokens=True)  # type: ignore
+        self.streamer = streamer
+
+        cancel_event = Event()
+
+        class _CancelOnEvent(StoppingCriteria):
+            def __call__(self, input_ids, scores, **kwargs):
+                return cancel_event.is_set()
+
+        stopping_criteria = generation_kwargs.get("stopping_criteria")
+        if stopping_criteria is None:
+            generation_kwargs["stopping_criteria"] = StoppingCriteriaList([_CancelOnEvent()])
+        else:
+            generation_kwargs["stopping_criteria"] = StoppingCriteriaList([*stopping_criteria, _CancelOnEvent()])
+
+        generation_error: BaseException | None = None
+
+        def _generate():
+            nonlocal generation_error
+            try:
+                self.model.generate(streamer=streamer, **generation_kwargs)
+            except BaseException as exc:
+                generation_error = exc
+            finally:
+                streamer.text_queue.put(streamer.stop_signal)
+
         # Start generation in a separate thread
-        thread = Thread(target=self.model.generate, kwargs={"streamer": self.streamer, **generation_kwargs})
+        thread = Thread(target=_generate, daemon=True)
         thread.start()
 
         # Process streaming output
         is_first_token = True
         count_generated_tokens = 0
-        for new_text in self.streamer:
-            count_generated_tokens += 1
-            # Only include input tokens in the first yielded token
-            input_tokens = count_prompt_tokens if is_first_token else 0
-            is_first_token = False
-            yield ChatMessageStreamDelta(
-                content=new_text,
-                tool_calls=None,
-                token_usage=TokenUsage(input_tokens=input_tokens, output_tokens=1),
-            )
-            count_prompt_tokens = 0
-        thread.join()
+        try:
+            for new_text in streamer:
+                count_generated_tokens += 1
+                # Only include input tokens in the first yielded token
+                input_tokens = count_prompt_tokens if is_first_token else 0
+                is_first_token = False
+                yield ChatMessageStreamDelta(
+                    content=new_text,
+                    tool_calls=None,
+                    token_usage=TokenUsage(input_tokens=input_tokens, output_tokens=1),
+                )
+                count_prompt_tokens = 0
+        finally:
+            cancel_event.set()
+            thread.join()
+
+        if generation_error is not None:
+            raise generation_error
 
         # Update final output token count
         self._last_output_token_count = count_generated_tokens
