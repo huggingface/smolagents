@@ -95,6 +95,29 @@ AUTHORIZED_TYPES = [
 CONVERSION_DICT = {"str": "string", "int": "integer", "float": "number"}
 
 
+_TYPING_NAMES = (
+    "Any", "Annotated", "Callable", "ClassVar", "Dict", "Final", "FrozenSet",
+    "Generic", "Iterable", "Iterator", "List", "Literal", "Mapping", "Optional",
+    "Sequence", "Set", "Tuple", "Type", "Union",
+)
+
+
+def _typing_import_for(func: Callable[..., Any]) -> str:
+    """Build a `from typing import ...` line for names used in a signature."""
+    try:
+        signature = inspect.signature(func)
+    except (TypeError, ValueError):
+        return "from typing import Any"
+    text = repr(signature)
+    names = {
+        name
+        for name in _TYPING_NAMES
+        if f"{name}[" in text or f".{name}" in text or f"'{name}'" in text
+    }
+    names.add("Any")
+    return f"from typing import {', '.join(sorted(names))}"
+
+
 class BaseTool(ABC):
     name: str
 
@@ -308,7 +331,7 @@ class Tool(BaseTool):
             tool_code = textwrap.dedent(
                 f"""
             from smolagents import Tool
-            from typing import Any, Optional
+            {_typing_import_for(self.forward)}
 
             class {class_name}(Tool):
                 name = "{self.name}"
@@ -352,7 +375,7 @@ class Tool(BaseTool):
 
             validate_tool_attributes(self.__class__)
 
-            tool_code = "from typing import Any, Optional\n" + instance_to_source(self, base_cls=Tool)
+            tool_code = _typing_import_for(self.forward) + "\n" + instance_to_source(self, base_cls=Tool)
 
         requirements = {el for el in get_imports(tool_code) if el not in sys.stdlib_module_names} | {"smolagents"}
 
@@ -1344,7 +1367,7 @@ def get_tools_definition_code(tools: dict[str, Tool]) -> str:
     tool_definition_code = "\n".join([f"import {module}" for module in BASE_BUILTIN_MODULES])
     tool_definition_code += textwrap.dedent(
         """
-    from typing import Any
+    from typing import Any, Optional, Union, Literal, List, Dict, Tuple, Set
 
     class Tool:
         def __call__(self, *args, **kwargs):
