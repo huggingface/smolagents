@@ -25,6 +25,7 @@ import PIL.Image
 import pytest
 
 from smolagents.agent_types import _AGENT_TYPE_MAPPING
+from smolagents.models import get_tool_json_schema
 from smolagents.tools import AUTHORIZED_TYPES, Tool, ToolCollection, launch_gradio_demo, tool, validate_tool_arguments
 
 from .utils.markers import require_run_all
@@ -467,6 +468,96 @@ class TestTool:
 
             GetWeatherTool3()
         assert "Nullable" in str(e)
+
+        with pytest.raises(AssertionError, match="Nullable argument 'celsius' in function signature"):
+
+            class GetWeatherTool4(Tool):
+                name = "get_weather"
+                description = "Get weather in the next days at given location."
+                inputs = {
+                    "location": {"type": "string", "description": "the location"},
+                    "celsius": {
+                        "type": "string",
+                        "description": "the temperature type",
+                        "nullable": False,
+                    },
+                }
+                output_type = "string"
+
+                def forward(self, location: str, celsius: bool | None = False) -> str:
+                    return "The weather is UNGODLY with torrential rains and temperatures below -10°C"
+
+            GetWeatherTool4()
+
+        with pytest.raises(AssertionError, match="Nullable argument 'celsius' in function signature"):
+
+            class GetWeatherTool5(Tool):
+                name = "get_weather"
+                description = "Get weather in the next days at given location."
+                inputs = {
+                    "location": {"type": "string", "description": "the location"},
+                    "celsius": {
+                        "type": "string",
+                        "description": "the temperature type",
+                        "nullable": False,
+                    },
+                }
+                output_type = "string"
+
+                def forward(self, location: str, celsius: bool = False) -> str:
+                    return "The weather is UNGODLY with torrential rains and temperatures below -10°C"
+
+            GetWeatherTool5()
+
+        with pytest.raises(TypeError, match="nullable must be a boolean"):
+
+            class GetWeatherTool6(Tool):
+                name = "get_weather"
+                description = "Get weather in the next days at given location."
+                inputs = {
+                    "location": {"type": "string", "description": "the location", "nullable": "false"},
+                }
+                output_type = "string"
+
+                def forward(self, location: str) -> str:
+                    return location
+
+            GetWeatherTool6()
+
+    def test_tool_explicit_nullable_false_allowed_for_required_arg(self):
+        class SearchTool(Tool):
+            name = "search_tool"
+            description = "Search with a required parameter explicitly marked nullable=False."
+            inputs = {
+                "display_name": {
+                    "type": "string",
+                    "description": "Required credential name",
+                    "nullable": False,
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional search query",
+                    "nullable": True,
+                },
+            }
+            output_type = "object"
+
+            def forward(self, display_name: str, query: str | None = None) -> dict[str, Any]:
+                return {"result": f"Searched for {query} using {display_name}"}
+
+        search_tool = SearchTool()
+        assert search_tool(display_name="cred")["result"] == "Searched for None using cred"
+        validate_tool_arguments(search_tool, {"display_name": "cred"})
+        with pytest.raises(TypeError):
+            validate_tool_arguments(search_tool, {"display_name": None})
+        with pytest.raises(ValueError, match="required"):
+            validate_tool_arguments(search_tool, {})
+
+        schema = get_tool_json_schema(search_tool)
+        assert schema["function"]["parameters"]["required"] == ["display_name"]
+
+        reloaded = Tool.from_dict(search_tool.to_dict())
+        assert reloaded(display_name="cred", query="q")["result"] == "Searched for q using cred"
 
     def test_tool_default_parameters_is_nullable(self):
         @tool

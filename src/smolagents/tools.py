@@ -192,6 +192,10 @@ class Tool(BaseTool):
             invalid_types = [t for t in input_types if t not in AUTHORIZED_TYPES]
             if invalid_types:
                 raise ValueError(f"Input '{input_name}': types {invalid_types} must be one of {AUTHORIZED_TYPES}")
+            if "nullable" in input_content and not isinstance(input_content["nullable"], bool):
+                raise TypeError(
+                    f"Input '{input_name}': nullable must be a boolean, got {type(input_content['nullable']).__name__}"
+                )
         # Validate output type
         assert getattr(self, "output_type", None) in AUTHORIZED_TYPES
 
@@ -216,12 +220,14 @@ class Tool(BaseTool):
                 assert key in json_schema, (
                     f"Input '{key}' should be present in function signature, found only {json_schema.keys()}"
                 )
-                if "nullable" in value:
-                    assert "nullable" in json_schema[key], (
+                input_is_nullable = value.get("nullable", False)
+                signature_is_nullable = json_schema[key].get("nullable", False)
+                if input_is_nullable:
+                    assert signature_is_nullable, (
                         f"Nullable argument '{key}' in inputs should have key 'nullable' set to True in function signature."
                     )
-                if key in json_schema and "nullable" in json_schema[key]:
-                    assert "nullable" in value, (
+                if signature_is_nullable:
+                    assert input_is_nullable, (
                         f"Nullable argument '{key}' in function signature should have key 'nullable' set to True in inputs."
                     )
 
