@@ -1479,6 +1479,17 @@ def evaluate_ast(
         # Assignment -> we evaluate the assignment which should update the state
         # We return the variable assigned as it may be used to determine the final result.
         return evaluate_assign(expression, *common_params)
+    elif isinstance(expression, ast.NamedExpr):
+        # Walrus operator: bind the value to the target and return that value.
+        value = evaluate_ast(expression.value, *common_params)
+        if isinstance(expression.target, ast.Name):
+            state[expression.target.id] = value
+        else:
+            evaluate_assign(
+                ast.Assign(targets=[expression.target], value=ast.Constant(value=value)),
+                *common_params,
+            )
+        return value
     elif isinstance(expression, ast.AnnAssign):
         return evaluate_annassign(expression, *common_params)
     elif isinstance(expression, ast.AugAssign):
