@@ -304,16 +304,23 @@ def timeout(timeout_seconds: int):
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
-            # Create a new ThreadPoolExecutor for each call to avoid threading issues
-            with ThreadPoolExecutor(max_workers=1) as executor:
+            # Create a new ThreadPoolExecutor for each call to avoid threading issues.
+            # Do not use a `with` block here: ThreadPoolExecutor.__exit__ calls
+            # shutdown(wait=True), which joins the worker thread and defeats the
+            # timeout by blocking until the (possibly infinite) code finishes.
+            executor = ThreadPoolExecutor(max_workers=1)
+            try:
                 future = executor.submit(func, *args, **kwargs)
                 try:
-                    result = future.result(timeout=timeout_seconds)
-                    return result
+                    return future.result(timeout=timeout_seconds)
                 except FuturesTimeoutError:
                     raise ExecutionTimeoutError(
                         f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
-                    )
+                    ) from None
+            finally:
+                # The worker may still be running; let it finish in the background
+                # while the caller receives the timeout immediately.
+                executor.shutdown(wait=False)
 
         return wrapper
 
