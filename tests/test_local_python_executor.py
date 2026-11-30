@@ -3037,3 +3037,13 @@ class TestLocalPythonExecutorSecurity:
         )
         with expectation:
             executor(code)
+
+
+@pytest.mark.parametrize(
+    "imports, warned",
+    [(["os"], True), (["subprocess.run"], True), (["*"], True), (["json"], False), ([], False)],
+)
+def test_local_python_executor_warns_on_dangerous_authorized_imports(imports, warned, caplog):
+    with caplog.at_level("WARNING", logger="smolagents.local_python_executor"):
+        LocalPythonExecutor(imports)
+    assert ("give the executed code access to the host" in caplog.text) is warned
