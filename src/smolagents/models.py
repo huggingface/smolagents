@@ -1753,13 +1753,18 @@ class OpenAIModel(ApiModel):
         flatten_messages_as_text: bool = False,
         **kwargs,
     ):
-        self.client_kwargs = {
-            **(client_kwargs or {}),
-            "api_key": api_key,
-            "base_url": api_base,
-            "organization": organization,
-            "project": project,
-        }
+        # Explicit arguments take precedence, but only when they are actually
+        # set. Leaving them at their None default must not silently drop values
+        # supplied through client_kwargs (e.g. a local base_url or api_key).
+        self.client_kwargs = dict(client_kwargs or {})
+        for key, value in (
+            ("api_key", api_key),
+            ("base_url", api_base),
+            ("organization", organization),
+            ("project", project),
+        ):
+            if value is not None:
+                self.client_kwargs[key] = value
         super().__init__(
             model_id=model_id,
             custom_role_conversions=custom_role_conversions,
@@ -1999,13 +2004,14 @@ class AzureOpenAIModel(OpenAIModel):
         custom_role_conversions: dict[str, str] | None = None,
         **kwargs,
     ):
-        client_kwargs = client_kwargs or {}
-        client_kwargs.update(
-            {
-                "api_version": api_version,
-                "azure_endpoint": azure_endpoint,
-            }
-        )
+        # Work on a copy so the caller's dict is never mutated.
+        client_kwargs = dict(client_kwargs or {})
+        for key, value in (
+            ("api_version", api_version),
+            ("azure_endpoint", azure_endpoint),
+        ):
+            if value is not None:
+                client_kwargs[key] = value
         super().__init__(
             model_id=model_id,
             api_key=api_key,
