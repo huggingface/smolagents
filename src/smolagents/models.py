@@ -1753,9 +1753,9 @@ class OpenAIModel(ApiModel):
         flatten_messages_as_text: bool = False,
         **kwargs,
     ):
-        # Explicit arguments take precedence, but only when they are actually
-        # set. Leaving them at their None default must not silently drop values
-        # supplied through client_kwargs (e.g. a local base_url or api_key).
+        # Explicit arguments take precedence when set, but a None default must
+        # not silently drop values supplied through client_kwargs. Keep the
+        # None keys as well, since subclasses assert the full client signature.
         self.client_kwargs = dict(client_kwargs or {})
         for key, value in (
             ("api_key", api_key),
@@ -1765,6 +1765,8 @@ class OpenAIModel(ApiModel):
         ):
             if value is not None:
                 self.client_kwargs[key] = value
+            else:
+                self.client_kwargs.setdefault(key, None)
         super().__init__(
             model_id=model_id,
             custom_role_conversions=custom_role_conversions,

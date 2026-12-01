@@ -64,7 +64,12 @@ def test_azure_does_not_mutate_caller_kwargs():
 
     kwargs = {"organization": "org-123", "max_retries": 7}
     original = dict(kwargs)
-    model = AzureOpenAIModel(model_id="deployment", client_kwargs=kwargs, api_version="2024-01-01")
+    model = AzureOpenAIModel(
+        model_id="deployment",
+        api_key="test-key",
+        client_kwargs=kwargs,
+        api_version="2024-01-01",
+    )
     assert kwargs == original
     assert model.client_kwargs["api_version"] == "2024-01-01"
     assert model.client_kwargs["organization"] == "org-123"
