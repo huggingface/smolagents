@@ -573,7 +573,6 @@ You have been provided with these additional arguments, that you can access dire
             action_step = ActionStep(
                 step_number=self.step_number,
                 timing=Timing(start_time=action_step_start_time),
-                observations_images=images,
             )
             self.logger.log_rule(f"Step {self.step_number}", level=LogLevel.INFO)
             try:

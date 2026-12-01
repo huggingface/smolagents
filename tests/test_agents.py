@@ -1641,6 +1641,151 @@ class TestMultiStepAgent:
             assert "Unknown agent class" in error_message
             assert "Supported agents:" in error_message
 
+    def test_run_with_images_does_not_duplicate_images_across_steps(self):
+        import PIL.Image
+
+        task_image = PIL.Image.new("RGB", (8, 8), color="red")
+        image_counts_per_step = []
+
+        class CountingVLModel(Model):
+            def __init__(self):
+                super().__init__(model_id="fake")
+                self.calls = 0
+
+            def generate(self, messages, **kwargs):
+                image_count = sum(
+                    1
+                    for message in messages
+                    if isinstance(message.content, list)
+                    for block in message.content
+                    if block.get("type") == "image"
+                )
+                image_counts_per_step.append(image_count)
+                self.calls += 1
+                if self.calls < 3:
+                    code = f"x = {self.calls}"
+                else:
+                    code = "final_answer(42)"
+                return ChatMessage(
+                    role=MessageRole.ASSISTANT,
+                    content=f"Thought: step {self.calls}\n<code>\n{code}\n</code>",
+                )
+
+        agent = CodeAgent(tools=[], model=CountingVLModel(), max_steps=5, verbosity_level=0)
+        result = agent.run("Analyze this image", images=[task_image])
+
+        assert result == 42
+        assert image_counts_per_step == [1, 1, 1]
+        assert isinstance(agent.memory.steps[0], TaskStep)
+        assert agent.memory.steps[0].task_images == [task_image]
+        action_steps = [step for step in agent.memory.steps if isinstance(step, ActionStep)]
+        assert len(action_steps) == 3
+        assert all(step.observations_images is None for step in action_steps)
+
+    def test_toolcalling_agent_with_images_preserves_tool_call_response_order(self):
+        import PIL.Image
+
+        task_image = PIL.Image.new("RGB", (8, 8), color="blue")
+        recorded_messages = []
+
+        @tool
+        def inspect_pixel(color: str) -> str:
+            """Inspect pixel color.
+
+            Args:
+                color: Color label to inspect.
+            """
+            return f"verified:{color}"
+
+        class SequenceVLModel(Model):
+            def __init__(self):
+                super().__init__(model_id="fake")
+                self.calls = 0
+
+            def generate(self, messages, tools_to_call_from=None, **kwargs):
+                recorded_messages.append(messages)
+                self.calls += 1
+                if self.calls == 1:
+                    tool_call = ChatMessageToolCall(
+                        id="call_1",
+                        type="function",
+                        function=ChatMessageToolCallFunction(name="inspect_pixel", arguments={"color": "blue"}),
+                    )
+                else:
+                    tool_call = ChatMessageToolCall(
+                        id="call_2",
+                        type="function",
+                        function=ChatMessageToolCallFunction(name="final_answer", arguments={"answer": "blue"}),
+                    )
+                return ChatMessage(role=MessageRole.ASSISTANT, content="", tool_calls=[tool_call])
+
+        agent = ToolCallingAgent(tools=[inspect_pixel], model=SequenceVLModel(), max_steps=4, verbosity_level=0)
+        result = agent.run("Inspect this image", images=[task_image])
+
+        assert result == "blue"
+        assert len(recorded_messages) == 2
+        step2_messages = recorded_messages[1]
+        step2_image_count = sum(
+            1
+            for message in step2_messages
+            if isinstance(message.content, list)
+            for block in message.content
+            if block.get("type") == "image"
+        )
+        assert step2_image_count == 1
+        roles = [message.role for message in step2_messages]
+        tool_call_idx = roles.index(MessageRole.TOOL_CALL)
+        assert roles[tool_call_idx + 1] == MessageRole.TOOL_RESPONSE
+        assert all(step.observations_images is None for step in agent.memory.steps if isinstance(step, ActionStep))
+
+    def test_step_callback_observations_images_still_forwarded(self):
+        import PIL.Image
+
+        task_image = PIL.Image.new("RGB", (8, 8), color="red")
+        obs_image = PIL.Image.new("RGB", (8, 8), color="green")
+        image_counts_per_step = []
+
+        def attach_observation_image(memory_step: ActionStep):
+            if memory_step.step_number == 1:
+                memory_step.observations_images = [obs_image]
+
+        class CallbackCheckVLModel(Model):
+            def __init__(self):
+                super().__init__(model_id="fake")
+                self.calls = 0
+
+            def generate(self, messages, **kwargs):
+                image_count = sum(
+                    1
+                    for message in messages
+                    if isinstance(message.content, list)
+                    for block in message.content
+                    if block.get("type") == "image"
+                )
+                image_counts_per_step.append(image_count)
+                self.calls += 1
+                code = "x = 1" if self.calls == 1 else "final_answer('done')"
+                return ChatMessage(
+                    role=MessageRole.ASSISTANT,
+                    content=f"Thought: step {self.calls}\n<code>\n{code}\n</code>",
+                )
+
+        agent = CodeAgent(
+            tools=[],
+            model=CallbackCheckVLModel(),
+            max_steps=4,
+            verbosity_level=0,
+            step_callbacks={ActionStep: attach_observation_image},
+        )
+        result = agent.run("Inspect initial and observed images", images=[task_image])
+
+        assert result == "done"
+        assert image_counts_per_step == [1, 2]
+        action_steps = [step for step in agent.memory.steps if isinstance(step, ActionStep)]
+        assert len(action_steps) == 2
+        assert action_steps[0].observations_images == [obs_image]
+        assert action_steps[1].observations_images is None
+
 
 class TestToolCallingAgent:
     def test_toolcalling_agent_instructions(self):
