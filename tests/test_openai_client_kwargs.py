@@ -69,6 +69,7 @@ def test_azure_does_not_mutate_caller_kwargs():
         api_key="test-key",
         client_kwargs=kwargs,
         api_version="2024-01-01",
+        azure_endpoint="https://example.openai.azure.com",
     )
     assert kwargs == original
     assert model.client_kwargs["api_version"] == "2024-01-01"
