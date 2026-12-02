@@ -1432,6 +1432,9 @@ class ToolCallingAgent(MultiStepAgent):
             outputs[tool_output.id] = tool_output
             _sync_observations()
 
+        if not parallel_calls:
+            _sync_observations()
+            return
         if len(parallel_calls) == 1:
             # If there's only one call, process it directly
             tool_call = list(parallel_calls.values())[0]

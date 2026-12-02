@@ -2230,6 +2230,14 @@ class TestToolCallingAgent:
         assert step.observations == ""
         assert not step.observations.endswith("\n")
 
+    def test_process_tool_calls_empty_calls_strips_trailing_newline(self):
+        """Empty tool_calls must still normalize pre-existing observations like origin/main."""
+        agent = ToolCallingAgent(tools=[], model=MagicMock())
+        message = ChatMessage(role=MessageRole.ASSISTANT, content="", tool_calls=[])
+        step = ActionStep(step_number=1, timing=Timing(start_time=0), observations="earlier\n")
+        list(agent.process_tool_calls(message, step))
+        assert step.observations == "earlier"
+
 
 class TestCodeAgent:
     def test_code_agent_instructions(self):
