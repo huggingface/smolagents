@@ -214,9 +214,20 @@ class FakeToolCallModelVLRepeated(Model):
         super().__init__()
         self.tool_turns = tool_turns
         self.call_count = 0
+        self.received_image_parts: list[list[dict]] = []
+
+    @staticmethod
+    def _image_parts(messages) -> list[dict]:
+        parts = []
+        for message in messages:
+            content = getattr(message, "content", None)
+            if isinstance(content, list):
+                parts.extend(part for part in content if isinstance(part, dict) and part.get("type") == "image")
+        return parts
 
     def generate(self, messages, tools_to_call_from=None, stop_sequences=None):
         self.call_count += 1
+        self.received_image_parts.append(self._image_parts(messages))
         if self.call_count <= self.tool_turns:
             return ChatMessage(
                 role=MessageRole.ASSISTANT,
@@ -519,11 +530,20 @@ class TestAgent:
             """
             return "The image is a cat."
 
+        model = FakeToolCallModelVLRepeated(tool_turns=2)
         agent = ToolCallingAgent(
             tools=[fake_image_understanding_tool],
-            model=FakeToolCallModelVLRepeated(tool_turns=2),
+            model=model,
         )
         agent.run("Caption this image.", images=[image])
+
+        assert model.call_count == 3
+        assert [len(parts) for parts in model.received_image_parts] == [1, 1, 1]
+        assert all(
+            part["image"].tobytes() == image.tobytes()
+            for parts in model.received_image_parts
+            for part in parts
+        )
 
         action_steps = [step for step in agent.memory.steps if isinstance(step, ActionStep)]
         assert len(action_steps) >= 2
