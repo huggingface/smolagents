@@ -207,6 +207,47 @@ class FakeToolCallModelVL(Model):
             )
 
 
+class FakeToolCallModelVLRepeated(Model):
+    """Calls the image tool for a fixed number of turns, then answers."""
+
+    def __init__(self, tool_turns: int):
+        super().__init__()
+        self.tool_turns = tool_turns
+        self.call_count = 0
+
+    def generate(self, messages, tools_to_call_from=None, stop_sequences=None):
+        self.call_count += 1
+        if self.call_count <= self.tool_turns:
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="",
+                tool_calls=[
+                    ChatMessageToolCall(
+                        id=f"call_{self.call_count}",
+                        type="function",
+                        function=ChatMessageToolCallFunction(
+                            name="fake_image_understanding_tool",
+                            arguments={
+                                "prompt": "What is in this image?",
+                                "image": "image.png",
+                            },
+                        ),
+                    )
+                ],
+            )
+        return ChatMessage(
+            role=MessageRole.ASSISTANT,
+            content="",
+            tool_calls=[
+                ChatMessageToolCall(
+                    id=f"call_{self.call_count}",
+                    type="function",
+                    function=ChatMessageToolCallFunction(name="final_answer", arguments="The image is a cat."),
+                )
+            ],
+        )
+
+
 class FakeCodeModel(Model):
     def generate(self, messages, stop_sequences=None):
         prompt = str(messages)
@@ -462,6 +503,40 @@ class TestAgent:
         agent = ToolCallingAgent(tools=[fake_image_understanding_tool], model=FakeToolCallModelVL())
         output = agent.run("Caption this image.", images=[image])
         assert output == "The image is a cat."
+
+    def test_task_images_are_sent_once_per_run_not_once_per_step(self, shared_datadir):
+        import PIL.Image
+
+        image = PIL.Image.open(shared_datadir / "000000039769.png")
+
+        @tool
+        def fake_image_understanding_tool(prompt: str, image: PIL.Image.Image) -> str:
+            """Tool that creates a caption for an image.
+
+            Args:
+                prompt: The prompt
+                image: The image
+            """
+            return "The image is a cat."
+
+        agent = ToolCallingAgent(
+            tools=[fake_image_understanding_tool],
+            model=FakeToolCallModelVLRepeated(tool_turns=2),
+        )
+        agent.run("Caption this image.", images=[image])
+
+        action_steps = [step for step in agent.memory.steps if isinstance(step, ActionStep)]
+        assert len(action_steps) >= 2
+
+        image_parts = [
+            part
+            for message in agent.write_memory_to_messages()
+            for part in (message.content if isinstance(message.content, list) else [])
+            if isinstance(part, dict) and part.get("type") == "image"
+        ]
+        assert len(image_parts) == 1
+
+        assert all(step.observations_images is None for step in action_steps)
 
     def test_fake_code_agent(self):
         agent = CodeAgent(tools=[PythonInterpreterTool()], model=FakeCodeModel(), verbosity_level=10)
