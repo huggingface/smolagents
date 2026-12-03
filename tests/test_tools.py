@@ -634,6 +634,36 @@ class TestTool:
         with pytest.raises(ValueError, match="Complex attributes should be defined in __init__.*prefix"):
             tool.to_dict()
 
+    def test_tool_from_code_duplicate_class_name_matches_executed_definition(self):
+        """Test that conditional duplicate class definitions attach the executed class source."""
+        tool_code = dedent("""
+            from smolagents import Tool
+
+            if False:
+                class ConditionalTool(Tool):
+                    name = "conditional_tool"
+                    description = "Untaken branch with invalid complex attribute"
+                    inputs = {}
+                    output_type = "string"
+                    prefix = str(1)
+
+                    def forward(self) -> str:
+                        return self.prefix
+            else:
+                class ConditionalTool(Tool):
+                    name = "conditional_tool"
+                    description = "Executed valid branch"
+                    inputs = {}
+                    output_type = "string"
+
+                    def forward(self) -> str:
+                        return "ok"
+            """)
+        tool = Tool.from_code(tool_code)
+        tool_dict = tool.to_dict()
+        assert 'description = "Executed valid branch"' in tool_dict["code"]
+        assert "prefix = str(1)" not in tool_dict["code"]
+
     def test_tool_from_dict_invalid(self):
         # Missing code key
         with pytest.raises(ValueError) as e:
