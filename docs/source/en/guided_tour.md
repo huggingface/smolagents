@@ -110,7 +110,7 @@ You can quickly get started with smolagents using the command line interface:
 
 ```bash
 # Run with direct prompt and options
-smolagent "Plan a trip to Tokyo, Kyoto and Osaka between Mar 28 and Apr 7."  --model-type "InferenceClientModel" --model-id "Qwen/Qwen2.5-Coder-32B-Instruct" --imports "pandas numpy" --tools "web_search"
+smolagent "Plan a trip to Tokyo, Kyoto and Osaka between Mar 28 and Apr 7."  --model-type "InferenceClientModel" --model-id "Qwen/Qwen2.5-Coder-32B-Instruct" --imports pandas numpy --tools "web_search"
 
 # Run in interactive mode: launches when no prompt is provided, will guide you through argument selection
 smolagent
