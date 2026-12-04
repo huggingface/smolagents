@@ -212,6 +212,12 @@ Interactive mode guides you through:
 - Advanced options like additional imports
 - Task prompt input
 
+To see the `smolagent` CLI options with Docker, run the image from the [Hugging Face container repo](https://huggingface.co/containers/smolagents/smolagents).
+
+```bash
+docker run --rm cr.hf.co/smolagents/smolagents:latest --help
+```
+
 Meanwhile `webagent` is a specific web-browsing agent using [helium](https://github.com/mherrmann/helium) (read more [here](https://github.com/huggingface/smolagents/blob/main/src/smolagents/vision_web_browser.py)).
 
 For instance:
