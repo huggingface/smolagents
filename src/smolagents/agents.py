@@ -1385,6 +1385,17 @@ class ToolCallingAgent(MultiStepAgent):
         def process_single_tool_call(tool_call: ToolCall) -> ToolOutput:
             tool_name = tool_call.name
             tool_arguments = tool_call.arguments or {}
+            # A stream that ends mid-tool-call leaves a JSON fragment such as
+            # '{"answer": "Order 42 is currently in'. Passing that straight to
+            # final_answer would silently return the fragment as the answer.
+            if (
+                tool_name == "final_answer"
+                and isinstance(tool_arguments, str)
+                and tool_arguments.lstrip().startswith(("{", "["))
+            ):
+                raise AgentToolCallError(
+                    "The model returned an incomplete final_answer tool call. Please try again.", self.logger
+                )
             self.logger.log(
                 Panel(Text(f"Calling tool: '{tool_name}' with arguments: {tool_arguments}")),
                 level=LogLevel.INFO,
