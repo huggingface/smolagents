@@ -168,6 +168,29 @@ class TestModel:
         )
         assert agglomerated_stream_delta.token_usage.total_tokens == 1372
 
+    def test_extract_stream_usage_delta_cumulative_and_final(self):
+        from types import SimpleNamespace
+
+        from smolagents.models import ChatMessageStreamDelta, _extract_stream_usage_delta, agglomerate_stream_deltas
+
+        cumulative_usages = [
+            SimpleNamespace(prompt_tokens=100, completion_tokens=2),
+            SimpleNamespace(prompt_tokens=100, completion_tokens=5),
+            SimpleNamespace(prompt_tokens=100, completion_tokens=5),
+            SimpleNamespace(prompt_tokens=100, completion_tokens=9),
+        ]
+        prev_in, prev_out = 0, 0
+        deltas = []
+        for usage in cumulative_usages:
+            delta, prev_in, prev_out = _extract_stream_usage_delta(usage, prev_in, prev_out)
+            if delta is not None:
+                deltas.append(ChatMessageStreamDelta(content="", token_usage=delta))
+
+        msg = agglomerate_stream_deltas(deltas)
+        assert len(deltas) == 3
+        assert msg.token_usage.input_tokens == 100
+        assert msg.token_usage.output_tokens == 9
+
     @pytest.mark.parametrize(
         "model_id, stop_sequences, should_contain_stop",
         [
@@ -474,6 +497,39 @@ class TestInferenceClientModel:
 
         assert result.content == "Response without usage metadata"
         assert result.token_usage is None
+
+    def test_generate_stream_cumulative_usage_not_multiplied(self):
+        """Regression test for #3393: cumulative per-chunk usage must not be summed across chunks."""
+        from types import SimpleNamespace
+
+        from smolagents.models import agglomerate_stream_deltas
+
+        model = InferenceClientModel(model_id="test-model", token="test-token")
+        model.client = MagicMock()
+        model.client.chat.completions.create.return_value = iter(
+            [
+                SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="a", tool_calls=None))],
+                    usage=SimpleNamespace(prompt_tokens=100, completion_tokens=2),
+                ),
+                SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="b", tool_calls=None))],
+                    usage=SimpleNamespace(prompt_tokens=100, completion_tokens=5),
+                ),
+                SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="c", tool_calls=None))],
+                    usage=SimpleNamespace(prompt_tokens=100, completion_tokens=9),
+                ),
+            ]
+        )
+
+        deltas = list(
+            model.generate_stream([ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hello"}])])
+        )
+        msg = agglomerate_stream_deltas(deltas)
+        assert msg.content == "abc"
+        assert msg.token_usage.input_tokens == 100
+        assert msg.token_usage.output_tokens == 9
 
     @require_run_all
     def test_get_hfapi_message_no_tool_external_provider(self):
