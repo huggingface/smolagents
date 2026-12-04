@@ -126,7 +126,8 @@ BASE_PYTHON_TOOLS = {
     "complex": complex,
 }
 
-# Non-exhaustive list of dangerous modules that should not be imported
+# Non-exhaustive list of dangerous modules. Importing them is not blocked: it is refused only because they are
+# not in the default authorized imports. If a developer authorizes one (or "*"), the executor logs a warning.
 DANGEROUS_MODULES = [
     "builtins",
     "io",
@@ -1748,9 +1749,30 @@ class LocalPythonExecutor(PythonExecutor):
         self.additional_authorized_imports = additional_authorized_imports
         self.authorized_imports = list(set(BASE_BUILTIN_MODULES) | set(self.additional_authorized_imports))
         self._check_authorized_imports_are_installed()
+        self._warn_about_dangerous_authorized_imports()
         self.static_tools = None
         self.additional_functions = additional_functions or {}
         self.timeout_seconds = timeout_seconds
+
+    def _warn_about_dangerous_authorized_imports(self):
+        """
+        Log a warning when the authorized imports give the executed code access to a dangerous module.
+
+        `DANGEROUS_MODULES` is not enforced: authorizing one of these modules (or `"*"`) makes it fully available.
+        """
+        dangerous = sorted(
+            {
+                authorized
+                for authorized in self.additional_authorized_imports
+                if authorized == "*" or authorized.split(".")[0] in DANGEROUS_MODULES
+            }
+        )
+        if dangerous:
+            logger.warning(
+                f"Authorized imports {dangerous} give the executed code access to dangerous modules "
+                f"({', '.join(DANGEROUS_MODULES)}). LocalPythonExecutor is not a security sandbox: "
+                "use a remote executor (e.g. executor_type='docker' or 'e2b') to run untrusted code."
+            )
 
     def _check_authorized_imports_are_installed(self):
         """
