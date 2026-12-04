@@ -1195,6 +1195,11 @@ def evaluate_try(
         for stmt in try_node.body:
             evaluate_ast(stmt, state, static_tools, custom_tools, authorized_imports)
     except Exception as e:
+        # Control flow inside a `try` is implemented with exceptions. They must
+        # propagate past user `except Exception` handlers, otherwise `return`,
+        # `break` and `continue` are silently swallowed.
+        if isinstance(e, (BreakException, ContinueException, ReturnException)):
+            raise
         matched = False
         for handler in try_node.handlers:
             if handler.type is None or isinstance(
