@@ -79,6 +79,34 @@ class TestModel:
         assert completion_kwargs["temperature"] == 0.7
         assert completion_kwargs["top_p"] == 0.8
 
+    def test_openai_flatten_messages_as_text_survives_serialization_round_trip(self):
+        with patch.object(OpenAIModel, "create_client"):
+            model = OpenAIModel(model_id="local-model", flatten_messages_as_text=True)
+            restored = OpenAIModel.from_dict(json.loads(json.dumps(model.to_dict())))
+
+        messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hello"}])]
+        for candidate in (model, restored):
+            response = MagicMock()
+            response.choices[0].message.role = "assistant"
+            response.choices[0].message.content = "OK"
+            response.choices[0].message.tool_calls = None
+            response.usage = None
+            candidate.client.chat.completions.create.return_value = response
+
+            candidate.generate(messages)
+
+            assert candidate.client.chat.completions.create.call_args.kwargs["messages"][0]["content"] == "Hello"
+
+    def test_hard_coded_flattening_is_not_passed_twice_from_dict(self):
+        class HardCodedFlattenModel(Model):
+            def __init__(self, model_id, **kwargs):
+                super().__init__(model_id=model_id, flatten_messages_as_text=True, **kwargs)
+
+        model = HardCodedFlattenModel(model_id="test-model")
+        assert model.to_dict()["flatten_messages_as_text"] is True
+        restored = HardCodedFlattenModel.from_dict(model.to_dict())
+        assert restored.flatten_messages_as_text is True
+
     def test_agglomerate_stream_deltas(self):
         from smolagents.models import (
             ChatMessageStreamDelta,

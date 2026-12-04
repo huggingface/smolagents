@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import inspect
 import json
 import logging
 import os
@@ -633,6 +634,9 @@ class Model:
             if hasattr(self, attribute):
                 model_dictionary[attribute] = getattr(self, attribute)
 
+        if self.flatten_messages_as_text:
+            model_dictionary["flatten_messages_as_text"] = True
+
         dangerous_attributes = ["token", "api_key"]
         for attribute_name in dangerous_attributes:
             if hasattr(self, attribute_name):
@@ -643,7 +647,11 @@ class Model:
 
     @classmethod
     def from_dict(cls, model_dictionary: dict[str, Any]) -> "Model":
-        return cls(**{k: v for k, v in model_dictionary.items()})
+        model_dictionary = model_dictionary.copy()
+        if "flatten_messages_as_text" not in inspect.signature(cls.__init__).parameters:
+            # Some subclasses hard-code this option in their constructor.
+            model_dictionary.pop("flatten_messages_as_text", None)
+        return cls(**model_dictionary)
 
 
 class VLLMModel(Model):
