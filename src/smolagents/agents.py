@@ -15,6 +15,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import importlib
+import copy
 import json
 import os
 import tempfile
@@ -1389,7 +1390,10 @@ class ToolCallingAgent(MultiStepAgent):
                 Panel(Text(f"Calling tool: '{tool_name}' with arguments: {tool_arguments}")),
                 level=LogLevel.INFO,
             )
-            tool_call_result = self.execute_tool_call(tool_name, tool_arguments)
+            # A tool may mutate its arguments in place (e.g. popping items from
+            # a list). Give it a copy so the tool call stored in memory keeps
+            # the arguments the model actually issued.
+            tool_call_result = self.execute_tool_call(tool_name, copy.deepcopy(tool_arguments))
             tool_call_result_type = type(tool_call_result)
             if tool_call_result_type in [AgentImage, AgentAudio]:
                 if tool_call_result_type == AgentImage:
