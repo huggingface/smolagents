@@ -280,6 +280,29 @@ def agglomerate_stream_deltas(
     )
 
 
+def _extract_stream_usage_delta(
+    usage: Any,
+    prev_input_tokens: int,
+    prev_output_tokens: int,
+) -> tuple[TokenUsage | None, int, int]:
+    """Convert cumulative stream ``usage`` totals into an incremental ``TokenUsage`` delta."""
+    if not usage:
+        return None, prev_input_tokens, prev_output_tokens
+    if isinstance(usage, dict):
+        input_tokens = usage.get("prompt_tokens") or 0
+        output_tokens = usage.get("completion_tokens") or 0
+    else:
+        input_tokens = getattr(usage, "prompt_tokens", None) or 0
+        output_tokens = getattr(usage, "completion_tokens", None) or 0
+    delta_input = max(0, input_tokens - prev_input_tokens)
+    delta_output = max(0, output_tokens - prev_output_tokens)
+    next_input = max(prev_input_tokens, input_tokens)
+    next_output = max(prev_output_tokens, output_tokens)
+    if delta_input == 0 and delta_output == 0:
+        return None, next_input, next_output
+    return TokenUsage(input_tokens=delta_input, output_tokens=delta_output), next_input, next_output
+
+
 tool_role_conversions = {
     MessageRole.TOOL_CALL: MessageRole.ASSISTANT,
     MessageRole.TOOL_RESPONSE: MessageRole.USER,
@@ -1398,17 +1421,15 @@ class LiteLLMModel(ApiModel):
             **kwargs,
         )
         self._apply_rate_limit()
+        prev_input_tokens, prev_output_tokens = 0, 0
         for event in self.retryer(
             self.client.completion, **completion_kwargs, stream=True, stream_options={"include_usage": True}
         ):
-            if getattr(event, "usage", None):
-                yield ChatMessageStreamDelta(
-                    content="",
-                    token_usage=TokenUsage(
-                        input_tokens=event.usage.prompt_tokens,
-                        output_tokens=event.usage.completion_tokens,
-                    ),
-                )
+            token_usage_delta, prev_input_tokens, prev_output_tokens = _extract_stream_usage_delta(
+                getattr(event, "usage", None), prev_input_tokens, prev_output_tokens
+            )
+            if token_usage_delta is not None:
+                yield ChatMessageStreamDelta(content="", token_usage=token_usage_delta)
             if event.choices:
                 choice = event.choices[0]
                 if choice.delta:
@@ -1688,20 +1709,18 @@ class InferenceClientModel(ApiModel):
             **kwargs,
         )
         self._apply_rate_limit()
+        prev_input_tokens, prev_output_tokens = 0, 0
         for event in self.retryer(
             self.client.chat.completions.create,
             **completion_kwargs,
             stream=True,
             stream_options={"include_usage": True},
         ):
-            if getattr(event, "usage", None):
-                yield ChatMessageStreamDelta(
-                    content="",
-                    token_usage=TokenUsage(
-                        input_tokens=event.usage.prompt_tokens,
-                        output_tokens=event.usage.completion_tokens,
-                    ),
-                )
+            token_usage_delta, prev_input_tokens, prev_output_tokens = _extract_stream_usage_delta(
+                getattr(event, "usage", None), prev_input_tokens, prev_output_tokens
+            )
+            if token_usage_delta is not None:
+                yield ChatMessageStreamDelta(content="", token_usage=token_usage_delta)
             if event.choices:
                 choice = event.choices[0]
                 if choice.delta:
@@ -1811,20 +1830,18 @@ class OpenAIModel(ApiModel):
             **kwargs,
         )
         self._apply_rate_limit()
+        prev_input_tokens, prev_output_tokens = 0, 0
         for event in self.retryer(
             self.client.chat.completions.create,
             **completion_kwargs,
             stream=True,
             stream_options={"include_usage": True},
         ):
-            if event.usage:
-                yield ChatMessageStreamDelta(
-                    content="",
-                    token_usage=TokenUsage(
-                        input_tokens=event.usage.prompt_tokens,
-                        output_tokens=event.usage.completion_tokens,
-                    ),
-                )
+            token_usage_delta, prev_input_tokens, prev_output_tokens = _extract_stream_usage_delta(
+                getattr(event, "usage", None), prev_input_tokens, prev_output_tokens
+            )
+            if token_usage_delta is not None:
+                yield ChatMessageStreamDelta(content="", token_usage=token_usage_delta)
             if event.choices:
                 choice = event.choices[0]
                 if choice.delta:
