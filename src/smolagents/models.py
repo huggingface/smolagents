@@ -1242,6 +1242,14 @@ class ApiModel(Model):
             after_logger=(logger, logging.INFO),
         )
 
+    @staticmethod
+    def _stream_usage_delta(usage) -> ChatMessageStreamDelta:
+        """Build the single stream delta that reports a streamed request's token usage."""
+        return ChatMessageStreamDelta(
+            content="",
+            token_usage=TokenUsage(input_tokens=usage.prompt_tokens, output_tokens=usage.completion_tokens),
+        )
+
     def create_client(self):
         """Create the API client for the specific service."""
         raise NotImplementedError("Subclasses must implement this method to create a client")
@@ -1398,17 +1406,13 @@ class LiteLLMModel(ApiModel):
             **kwargs,
         )
         self._apply_rate_limit()
+        usage = None
         for event in self.retryer(
             self.client.completion, **completion_kwargs, stream=True, stream_options={"include_usage": True}
         ):
             if getattr(event, "usage", None):
-                yield ChatMessageStreamDelta(
-                    content="",
-                    token_usage=TokenUsage(
-                        input_tokens=event.usage.prompt_tokens,
-                        output_tokens=event.usage.completion_tokens,
-                    ),
-                )
+                # Usage is a total for the whole request: some providers repeat it on every chunk.
+                usage = event.usage
             if event.choices:
                 choice = event.choices[0]
                 if choice.delta:
@@ -1429,6 +1433,8 @@ class LiteLLMModel(ApiModel):
                 else:
                     if not getattr(choice, "finish_reason", None):
                         raise ValueError(f"No content or tool calls in event: {event}")
+        if usage is not None:
+            yield self._stream_usage_delta(usage)
 
 
 class LiteLLMRouterModel(LiteLLMModel):
@@ -1688,6 +1694,7 @@ class InferenceClientModel(ApiModel):
             **kwargs,
         )
         self._apply_rate_limit()
+        usage = None
         for event in self.retryer(
             self.client.chat.completions.create,
             **completion_kwargs,
@@ -1695,13 +1702,8 @@ class InferenceClientModel(ApiModel):
             stream_options={"include_usage": True},
         ):
             if getattr(event, "usage", None):
-                yield ChatMessageStreamDelta(
-                    content="",
-                    token_usage=TokenUsage(
-                        input_tokens=event.usage.prompt_tokens,
-                        output_tokens=event.usage.completion_tokens,
-                    ),
-                )
+                # Usage is a total for the whole request: some providers repeat it on every chunk.
+                usage = event.usage
             if event.choices:
                 choice = event.choices[0]
                 if choice.delta:
@@ -1722,6 +1724,8 @@ class InferenceClientModel(ApiModel):
                 else:
                     if not getattr(choice, "finish_reason", None):
                         raise ValueError(f"No content or tool calls in event: {event}")
+        if usage is not None:
+            yield self._stream_usage_delta(usage)
 
 
 class OpenAIModel(ApiModel):
@@ -1811,6 +1815,7 @@ class OpenAIModel(ApiModel):
             **kwargs,
         )
         self._apply_rate_limit()
+        usage = None
         for event in self.retryer(
             self.client.chat.completions.create,
             **completion_kwargs,
@@ -1818,13 +1823,8 @@ class OpenAIModel(ApiModel):
             stream_options={"include_usage": True},
         ):
             if event.usage:
-                yield ChatMessageStreamDelta(
-                    content="",
-                    token_usage=TokenUsage(
-                        input_tokens=event.usage.prompt_tokens,
-                        output_tokens=event.usage.completion_tokens,
-                    ),
-                )
+                # Usage is a total for the whole request: some providers repeat it on every chunk.
+                usage = event.usage
             if event.choices:
                 choice = event.choices[0]
                 if choice.delta:
@@ -1845,6 +1845,8 @@ class OpenAIModel(ApiModel):
                 else:
                     if not getattr(choice, "finish_reason", None):
                         raise ValueError(f"No content or tool calls in event: {event}")
+        if usage is not None:
+            yield self._stream_usage_delta(usage)
 
     def generate(
         self,

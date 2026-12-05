@@ -15,11 +15,13 @@
 import json
 import sys
 from contextlib import ExitStack
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from huggingface_hub import ChatCompletionOutputMessage
 
+from smolagents.agents import CodeAgent
 from smolagents.default_tools import FinalAnswerTool
 from smolagents.models import (
     AmazonBedrockModel,
@@ -36,6 +38,7 @@ from smolagents.models import (
     NvidiaModel,
     OpenAIModel,
     TransformersModel,
+    agglomerate_stream_deltas,
     get_clean_message_list,
     get_tool_call_from_text,
     get_tool_json_schema,
@@ -43,6 +46,7 @@ from smolagents.models import (
     remove_content_after_stop_sequences,
     supports_stop_parameter,
 )
+from smolagents.monitoring import TokenUsage
 from smolagents.tools import tool
 
 from .utils.markers import require_run_all
@@ -819,6 +823,91 @@ class TestOpenAIModel:
 
             assert result.content == "Response without usage metadata"
             assert result.token_usage is None
+
+
+def make_stream_chunk(content=None, finish_reason=None, usage=None, with_choice=True):
+    """Build an OpenAI-style chat completion chunk."""
+    usage = SimpleNamespace(prompt_tokens=usage[0], completion_tokens=usage[1]) if usage else None
+    choices = []
+    if with_choice:
+        delta = SimpleNamespace(content=content, tool_calls=None)
+        choices = [SimpleNamespace(delta=delta, finish_reason=finish_reason)]
+    return SimpleNamespace(choices=choices, usage=usage)
+
+
+class TestApiModelStreamTokenUsage:
+    """Streamed usage is a total for the whole request, however many chunks carry it."""
+
+    @staticmethod
+    def make_model(model_class, chunks):
+        model = model_class(model_id="test-model", api_key="test-key")
+        model.client = MagicMock()
+        if model_class is LiteLLMModel:
+            model.client.completion.return_value = iter(chunks)
+        else:
+            model.client.chat.completions.create.return_value = iter(chunks)
+        return model
+
+    @pytest.mark.parametrize("model_class", [OpenAIModel, LiteLLMModel, InferenceClientModel])
+    @pytest.mark.parametrize(
+        "chunks",
+        [
+            pytest.param(
+                [
+                    make_stream_chunk("Hello", usage=(100, 1)),
+                    make_stream_chunk(" there", usage=(100, 2)),
+                    make_stream_chunk("!", usage=(100, 3)),
+                    make_stream_chunk(finish_reason="stop", usage=(100, 3)),
+                ],
+                id="usage_on_every_chunk",
+            ),
+            pytest.param(
+                [
+                    make_stream_chunk("Hello"),
+                    make_stream_chunk(" there"),
+                    make_stream_chunk("!", finish_reason="stop"),
+                    make_stream_chunk(usage=(100, 3), with_choice=False),
+                ],
+                id="usage_on_final_chunk_only",
+            ),
+        ],
+    )
+    def test_generate_stream_reports_request_usage_once(self, model_class, chunks):
+        model = self.make_model(model_class, chunks)
+        messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hi"}])]
+
+        deltas = list(model.generate_stream(messages))
+
+        assert [delta.token_usage for delta in deltas if delta.token_usage] == [
+            TokenUsage(input_tokens=100, output_tokens=3)
+        ]
+        message = agglomerate_stream_deltas(deltas)
+        assert message.content == "Hello there!"
+        assert message.token_usage == TokenUsage(input_tokens=100, output_tokens=3)
+
+    @pytest.mark.parametrize("model_class", [OpenAIModel, LiteLLMModel, InferenceClientModel])
+    def test_generate_stream_without_usage(self, model_class):
+        model = self.make_model(model_class, [make_stream_chunk("Hello", finish_reason="stop")])
+        messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hi"}])]
+
+        deltas = list(model.generate_stream(messages))
+
+        assert all(delta.token_usage is None for delta in deltas)
+
+    @pytest.mark.parametrize("model_class", [OpenAIModel, LiteLLMModel, InferenceClientModel])
+    def test_streamed_planning_step_records_request_usage(self, model_class):
+        chunks = [
+            make_stream_chunk("Plan", usage=(100, 1)),
+            make_stream_chunk(": step 1", usage=(100, 3)),
+            make_stream_chunk(finish_reason="stop", usage=(100, 3)),
+        ]
+        agent = CodeAgent(
+            tools=[], model=self.make_model(model_class, chunks), stream_outputs=True, planning_interval=1
+        )
+
+        planning_step = list(agent._generate_planning_step("Do it", is_first_step=True, step=1))[-1]
+
+        assert planning_step.token_usage == TokenUsage(input_tokens=100, output_tokens=3)
 
 
 class TestLlamaCppModel:
