@@ -31,9 +31,10 @@ jobs:
 
       # https://huggingface.co/docs/hub/main/en/containers#pushing-from-github-actions
       - name: Build and publish
+        shell: bash
         env:
           HF_OIDC_RESOURCE: containers/smolagents/smolagents
         run: >-
           hf containers build --platform linux/amd64,linux/arm64
-          -t "cr.hf.co/smolagents/smolagents:${GITHUB_SHA}"
+          -t "cr.hf.co/smolagents/smolagents:sha-${GITHUB_SHA:0:12}"
           -t cr.hf.co/smolagents/smolagents:latest .
