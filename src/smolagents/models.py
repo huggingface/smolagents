@@ -1811,12 +1811,24 @@ class OpenAIModel(ApiModel):
             **kwargs,
         )
         self._apply_rate_limit()
-        for event in self.retryer(
+        stream = self.retryer(
             self.client.chat.completions.create,
             **completion_kwargs,
             stream=True,
             stream_options={"include_usage": True},
-        ):
+        )
+        try:
+            yield from self._iter_openai_stream(stream)
+        finally:
+            # Closing the generator must release the underlying HTTP stream
+            # promptly, otherwise the shared client's connection is held
+            # until garbage collection.
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()
+
+    def _iter_openai_stream(self, stream):
+        for event in stream:
             if event.usage:
                 yield ChatMessageStreamDelta(
                     content="",
