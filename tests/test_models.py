@@ -1810,3 +1810,75 @@ def test_tool_calls_json_serialization(model_class, model_id):
     assert len(data["tool_calls"]) > 0
     assert data["tool_calls"][0]["function"]["name"] == "final_answer"
     assert data["tool_calls"][0]["function"]["arguments"] == "test_result"
+
+
+@pytest.mark.parametrize("model_cls", [InferenceClientModel, OpenAIModel])
+def test_stream_usage_isolated_between_requests(model_cls):
+    from types import SimpleNamespace
+
+    from smolagents.models import agglomerate_stream_deltas
+
+    client = MagicMock()
+    with patch.object(model_cls, "create_client", return_value=client):
+        model = model_cls(model_id="test-model", api_key="fake-test-key")
+
+    def event(content=None, prompt=None, completion=None):
+        return SimpleNamespace(
+            choices=[] if content is None else [SimpleNamespace(delta=SimpleNamespace(content=content, tool_calls=None))],
+            usage=None if prompt is None else SimpleNamespace(prompt_tokens=prompt, completion_tokens=completion),
+        )
+
+    model.client.chat.completions.create.side_effect = [
+        iter([event("a", 7, 1), event("b", 7, 2), event(None, 7, 2)]),
+        iter([event("c"), event(None, 3, 1)]),
+    ]
+    messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "hello"}])]
+    results = [agglomerate_stream_deltas(list(model.generate_stream(messages))) for _ in range(2)]
+    assert [(r.content, r.token_usage.input_tokens, r.token_usage.output_tokens) for r in results] == [
+        ("ab", 7, 2),
+        ("c", 3, 1),
+    ]
+    assert model.client.chat.completions.create.call_count == 2
+
+
+def test_planning_step_stream_cumulative_input_tokens_preserved():
+    """Regression test: streamed planning steps must accumulate input_tokens across incremental deltas."""
+    from types import SimpleNamespace
+
+    from smolagents.agents import CodeAgent
+    from smolagents.memory import PlanningStep
+
+    model = InferenceClientModel(model_id="test-model", token="test-token")
+    model.client = MagicMock()
+
+    def make_stream():
+        return iter(
+            [
+                SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="Plan ", tool_calls=None))],
+                    usage=SimpleNamespace(prompt_tokens=100, completion_tokens=2),
+                ),
+                SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="step", tool_calls=None))],
+                    usage=SimpleNamespace(prompt_tokens=100, completion_tokens=5),
+                ),
+                SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content=".", tool_calls=None))],
+                    usage=SimpleNamespace(prompt_tokens=100, completion_tokens=9),
+                ),
+            ]
+        )
+
+    model.client.chat.completions.create.side_effect = [make_stream(), make_stream()]
+    agent = CodeAgent(tools=[], model=model, stream_outputs=True, planning_interval=1)
+
+    initial_steps = [s for s in agent._generate_planning_step("test task", is_first_step=True, step=0) if isinstance(s, PlanningStep)]
+    assert len(initial_steps) == 1
+    assert initial_steps[0].token_usage.input_tokens == 100
+    assert initial_steps[0].token_usage.output_tokens == 9
+
+    agent.memory.steps.append(initial_steps[0])
+    updated_steps = [s for s in agent._generate_planning_step("test task", is_first_step=False, step=1) if isinstance(s, PlanningStep)]
+    assert len(updated_steps) == 1
+    assert updated_steps[0].token_usage.input_tokens == 100
+    assert updated_steps[0].token_usage.output_tokens == 9
