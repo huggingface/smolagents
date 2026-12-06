@@ -240,7 +240,14 @@ def run_smolagent(
             available_tools.append(Tool.from_space(space_id=tool_name, name=space_name, description=description))
         else:
             if tool_name in TOOL_MAPPING:
-                available_tools.append(TOOL_MAPPING[tool_name]())
+                try:
+                    available_tools.append(TOOL_MAPPING[tool_name]())
+                except ImportError as exc:
+                    console.print(
+                        f"[red]Failed to initialize tool '{tool_name}': {exc} "
+                        "(to install default toolkit dependencies, run: `pip install 'smolagents[toolkit]'`).[/]"
+                    )
+                    raise SystemExit(1) from exc
             else:
                 raise ValueError(f"Tool {tool_name} is not recognized either as a default tool or a Space.")
 
