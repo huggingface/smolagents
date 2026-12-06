@@ -969,6 +969,43 @@ class TestRunResult:
         else:
             assert isinstance(result, str)
 
+    @pytest.mark.parametrize("agent_class", [CodeAgent, ToolCallingAgent])
+    def test_token_usage_with_reset_false(self, agent_class):
+        agent = agent_class(
+            tools=[],
+            model=FakeLLMModel(),
+            max_steps=1,
+            return_full_result=True,
+        )
+
+        first = agent.run("First task")
+        second = agent.run("Second task", reset=False)
+        third = agent.run("Third task", reset=False)
+
+        expected = TokenUsage(input_tokens=10, output_tokens=20)
+        assert first.token_usage == expected
+        assert second.token_usage == expected
+        assert third.token_usage == expected
+        assert len(third.steps) > len(second.steps) > len(first.steps)
+
+    @pytest.mark.parametrize("agent_class", [CodeAgent, ToolCallingAgent])
+    def test_token_usage_with_reset_false_after_none_token_usage(self, agent_class):
+        model = FakeLLMModel(give_token_usage=False)
+        agent = agent_class(
+            tools=[],
+            model=model,
+            max_steps=1,
+            return_full_result=True,
+        )
+
+        first = agent.run("First task")
+        assert first.token_usage is None
+
+        model.give_token_usage = True
+        second = agent.run("Second task", reset=False)
+        assert second.token_usage == TokenUsage(input_tokens=10, output_tokens=20)
+
+
 
 class TestMultiStepAgent:
     def test_instantiation_disables_logging_to_terminal(self):
