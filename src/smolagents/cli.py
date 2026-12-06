@@ -35,6 +35,7 @@ from smolagents import (
     TransformersModel,
 )
 from smolagents.default_tools import TOOL_MAPPING
+from smolagents.monitoring import LogLevel
 
 
 console = Console()
@@ -226,6 +227,7 @@ def run_smolagent(
     imports: list[str] | None = None,
     provider: str | None = None,
     action_type: str = "code",
+    verbosity_level: int = 1,
 ) -> None:
     load_dotenv()
 
@@ -250,9 +252,15 @@ def run_smolagent(
             model=model,
             additional_authorized_imports=imports,
             stream_outputs=True,
+            verbosity_level=LogLevel(verbosity_level),
         )
     elif action_type == "tool_calling":
-        agent = ToolCallingAgent(tools=available_tools, model=model, stream_outputs=True)
+        agent = ToolCallingAgent(
+            tools=available_tools,
+            model=model,
+            stream_outputs=True,
+            verbosity_level=LogLevel(verbosity_level),
+        )
     else:
         raise ValueError(f"Unsupported action type: {action_type}")
 
@@ -287,6 +295,7 @@ def main() -> None:
         api_key=api_key,
         imports=imports,
         action_type=action_type,
+        verbosity_level=args.verbosity_level,
     )
 
 
