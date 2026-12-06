@@ -15,7 +15,7 @@ on:
 
 jobs:
    build:
-    uses: huggingface/doc-builder/.github/workflows/build_main_documentation.yml@145b9d4f6ab65ad3af87c66773b2c43294e52446  # main
+    uses: huggingface/doc-builder/.github/workflows/build_main_documentation.yml@a12846defd1f1e7963ebac98bda504fc64a6f767  # main
     with:
       commit_sha: ${{ github.sha }}
       package: smolagents
