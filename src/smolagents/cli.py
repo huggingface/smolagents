@@ -244,8 +244,10 @@ def run_smolagent(
                     available_tools.append(TOOL_MAPPING[tool_name]())
                 except ImportError as exc:
                     console.print(
-                        f"[red]Failed to initialize tool '{tool_name}': {exc} "
-                        "(to install default toolkit dependencies, run: `pip install 'smolagents[toolkit]'`).[/]"
+                        f"Failed to initialize tool '{tool_name}': {exc} "
+                        "(to install default toolkit dependencies, run: `pip install 'smolagents[toolkit]'`).",
+                        style="red",
+                        markup=False,
                     )
                     raise SystemExit(1) from exc
             else:
