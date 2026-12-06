@@ -495,10 +495,10 @@ You have been provided with these additional arguments, that you can access dire
 
         if stream:
             # The steps are returned as they are executed through a generator to iterate on.
-            return self._run_stream(task=self.task, max_steps=max_steps, images=images)
+            return self._run_stream(task=self.task, max_steps=max_steps)
 
         run_start_time = time.time()
-        steps = list(self._run_stream(task=self.task, max_steps=max_steps, images=images))
+        steps = list(self._run_stream(task=self.task, max_steps=max_steps))
 
         # Outputs are returned only at the end. We only look at the last step.
         assert isinstance(steps[-1], FinalAnswerStep)
@@ -540,7 +540,7 @@ You have been provided with these additional arguments, that you can access dire
         return output
 
     def _run_stream(
-        self, task: str, max_steps: int, images: list["PIL.Image.Image"] | None = None
+        self, task: str, max_steps: int
     ) -> Generator[ActionStep | PlanningStep | FinalAnswerStep | ChatMessageStreamDelta]:
         self.step_number = 1
         returned_final_answer = False
@@ -573,7 +573,6 @@ You have been provided with these additional arguments, that you can access dire
             action_step = ActionStep(
                 step_number=self.step_number,
                 timing=Timing(start_time=action_step_start_time),
-                observations_images=images,
             )
             self.logger.log_rule(f"Step {self.step_number}", level=LogLevel.INFO)
             try:
