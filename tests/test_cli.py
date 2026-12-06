@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -110,3 +110,14 @@ def test_vision_web_browser_main():
     # agent.run
     assert len(mock_code_agent.return_value.run.call_args_list) == 1
     assert mock_code_agent.return_value.run.call_args.args == ("test_prompt" + helium_instructions,)
+
+def test_run_smolagent_missing_tool_dependency(capsys):
+    with patch("smolagents.cli.load_model") as mock_load_model:
+        mock_load_model.return_value = "mock_model"
+        with patch.dict("smolagents.cli.TOOL_MAPPING", {"web_search": MagicMock(side_effect=ImportError("missing ddgs"))}, clear=False):
+            from smolagents.cli import run_smolagent
+
+            with pytest.raises(SystemExit) as exc_info:
+                run_smolagent("test_prompt", ["web_search"], "InferenceClientModel", "test_model_id")
+    assert exc_info.value.code == 1
+    assert "smolagents[toolkit]" in capsys.readouterr().out
