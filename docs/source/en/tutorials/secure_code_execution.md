@@ -168,6 +168,11 @@ Blaxel provides fast-launching virtual machines that start from hibernation in u
 pip install 'smolagents[e2b]'
 ```
 
+> [!TIP]
+> The E2B SDK reads its configuration from environment variables (`E2B_API_KEY`, `E2B_DOMAIN`).
+> To run the sandboxes on a self-hosted E2B deployment or another E2B-compatible endpoint, set `E2B_DOMAIN`
+> before creating the agent; `executor_type="e2b"` then creates its sandboxes there.
+
 #### Running your agent in E2B: quick start
 
 We provide a simple way to use an E2B Sandbox: simply add `executor_type="e2b"` to the agent initialization, as follows:
