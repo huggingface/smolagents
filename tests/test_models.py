@@ -422,6 +422,86 @@ class TestInferenceClientModel:
         assert "base_url" not in model.client_kwargs or model.client_kwargs["base_url"] is None
         assert model.per_request_model is False
 
+    def test_client_kwargs_are_not_overwritten_by_defaults(self, monkeypatch):
+        """Defaults must not wipe `client_kwargs`, and its token beats `HF_TOKEN` (#3397)."""
+        monkeypatch.setenv("HF_TOKEN", "hf_from_env")
+        model = InferenceClientModel(
+            model_id="Qwen/Qwen2.5-Coder-32B-Instruct",
+            client_kwargs={
+                "provider": "together",
+                "token": "hf_from_client_kwargs",
+                "timeout": 600,
+                "bill_to": "my-org",
+                "headers": {"X-Trace": "1"},
+            },
+        )
+
+        assert (model.client.provider, model.client.token, model.client.timeout) == (
+            "together",
+            "hf_from_client_kwargs",
+            600,
+        )
+        assert model.client.headers["X-Trace"] == "1"
+        assert model.client.headers["X-HF-Bill-To"] == "my-org"
+
+    def test_explicit_arguments_win_over_client_kwargs(self):
+        model = InferenceClientModel(
+            model_id="test-model",
+            provider="cerebras",
+            token="hf_explicit",
+            timeout=5,
+            bill_to="explicit-org",
+            client_kwargs={"provider": "together", "token": "hf_kwargs", "timeout": 600, "bill_to": "kwargs-org"},
+        )
+
+        assert (model.client.provider, model.client.token, model.client.timeout) == ("cerebras", "hf_explicit", 5)
+        assert model.client.headers["X-HF-Bill-To"] == "explicit-org"
+
+    def test_hf_token_and_timeout_have_last_resort_defaults(self, monkeypatch):
+        monkeypatch.setenv("HF_TOKEN", "hf_from_env")
+        model = InferenceClientModel(model_id="test-model")
+
+        assert (model.client.token, model.client.timeout) == ("hf_from_env", 120)
+
+    def test_base_url_from_client_kwargs_is_never_mixed_with_model(self):
+        """A `client_kwargs` base URL replaces the model, and an explicit one wins (#3397)."""
+        model = InferenceClientModel(
+            model_id="mlx-community/Llama-3.2-3B",
+            client_kwargs={"base_url": "http://127.0.0.1:8080/v1"},
+        )
+        assert model.per_request_model is True
+        assert "model" not in model.client_kwargs
+        assert model.client.model == "http://127.0.0.1:8080/v1"
+
+        model.client = MagicMock()
+        response = model.client.chat_completion.return_value
+        response.choices[0].message = ChatCompletionOutputMessage(role=MessageRole.ASSISTANT, content="ok")
+        response.usage = MagicMock(prompt_tokens=1, completion_tokens=1)
+        model([ChatMessage(role=MessageRole.USER, content="Test message")])
+        assert model.client.chat_completion.call_args.kwargs["model"] == "mlx-community/Llama-3.2-3B"
+
+        explicit = InferenceClientModel(
+            model_id="test-model",
+            base_url="http://explicit:8080/v1",
+            client_kwargs={"base_url": "http://from-kwargs:8080/v1", "model": "stale-model"},
+        )
+        assert explicit.client_kwargs["base_url"] == "http://explicit:8080/v1"
+        assert "model" not in explicit.client_kwargs
+
+    def test_structured_outputs_use_a_provider_from_client_kwargs(self):
+        """generate() must read `provider` from the merged `client_kwargs` (#3397)."""
+        model = InferenceClientModel(model_id="test-model", client_kwargs={"provider": "cerebras"})
+        model.client = MagicMock()
+        response = model.client.chat_completion.return_value
+        response.choices[0].message = ChatCompletionOutputMessage(role=MessageRole.ASSISTANT, content="ok")
+        response.usage = None
+
+        result = model.generate(
+            [ChatMessage(role=MessageRole.USER, content="hi")], response_format={"type": "json_object"}
+        )
+
+        assert result.content == "ok"
+
     def test_call_with_custom_role_conversions(self):
         custom_role_conversions = {MessageRole.USER: MessageRole.SYSTEM}
         model = InferenceClientModel(model_id="test-model", custom_role_conversions=custom_role_conversions)
