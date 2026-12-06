@@ -46,7 +46,13 @@ if TYPE_CHECKING:
 
 from .agent_types import AgentAudio, AgentImage, handle_agent_output_types
 from .default_tools import TOOL_MAPPING, FinalAnswerTool
-from .local_python_executor import BASE_BUILTIN_MODULES, LocalPythonExecutor, PythonExecutor, fix_final_answer_code
+from .local_python_executor import (
+    BASE_BUILTIN_MODULES,
+    LocalPythonExecutor,
+    PythonExecutor,
+    fix_final_answer_code,
+    pause_execution_timeout,
+)
 from .memory import (
     ActionStep,
     AgentMemory,
@@ -875,7 +881,8 @@ You have been provided with these additional arguments, that you can access dire
             self.prompt_templates["managed_agent"]["task"],
             variables=dict(name=self.name, task=task),
         )
-        result = self.run(full_task, **kwargs)
+        with pause_execution_timeout():
+            result = self.run(full_task, **kwargs)
         if isinstance(result, RunResult):
             report = result.output
         else:

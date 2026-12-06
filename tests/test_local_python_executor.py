@@ -25,6 +25,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from smolagents.agents import CodeAgent, ToolCallingAgent
 from smolagents.default_tools import BASE_PYTHON_TOOLS, FinalAnswerTool
 from smolagents.local_python_executor import (
     DANGEROUS_FUNCTIONS,
@@ -41,8 +42,10 @@ from smolagents.local_python_executor import (
     evaluate_subscript,
     fix_final_answer_code,
     get_safe_module,
+    pause_execution_timeout,
     timeout,
 )
+from smolagents.models import ChatMessage, ChatMessageToolCall, ChatMessageToolCallFunction, MessageRole, Model
 
 
 # Fake function we will use as tool
@@ -2226,6 +2229,96 @@ Got:      {result}
 
 class TestTimeout:
     """Test the timeout mechanism for code execution."""
+
+    def test_pause_execution_timeout(self):
+        @timeout(1)
+        def paused_task():
+            with pause_execution_timeout():
+                time.sleep(1.5)
+            return "completed"
+
+        assert paused_task() == "completed"
+
+    def test_nested_timeout_pause(self):
+        @timeout(1)
+        def nested_task():
+            with pause_execution_timeout():
+                with pytest.raises(ValueError, match="inner error"), pause_execution_timeout():
+                    raise ValueError("inner error")
+                time.sleep(1.2)
+
+        nested_task()
+
+    def test_timeout_counts_active_time_across_exception_in_pause(self):
+        @timeout(1)
+        def slow_task():
+            time.sleep(0.6)
+            with pytest.raises(ValueError, match="interrupted"), pause_execution_timeout():
+                time.sleep(1.2)
+                raise ValueError("interrupted")
+            time.sleep(0.6)
+
+        with pytest.raises(
+            ExecutionTimeoutError, match=r"^Code execution exceeded the maximum execution time of 1 seconds$"
+        ):
+            slow_task()
+
+    def test_pause_execution_timeout_without_worker(self):
+        with pytest.raises(ValueError, match="no worker"), pause_execution_timeout():
+            raise ValueError("no worker")
+
+    def test_regular_tool_uses_execution_timeout(self):
+        with pytest.raises(ExecutionTimeoutError, match="Code execution exceeded the maximum execution time"):
+            evaluate_python_code("slow_tool(1.2)", static_tools={"slow_tool": time.sleep}, timeout_seconds=1)
+
+    def test_nested_executor_has_its_own_timeout(self):
+        @timeout(1)
+        def manager_step():
+            with pause_execution_timeout(), pytest.raises(ExecutionTimeoutError):
+                evaluate_python_code("import time\ntime.sleep(1.2)", authorized_imports=["time"], timeout_seconds=1)
+
+        manager_step()
+
+    def test_managed_agent_run_is_excluded_from_timeout(self, no_input_tool):
+        managed_model = Model()
+        calls = iter(
+            [(no_input_tool.name, {}), (no_input_tool.name, {}), ("final_answer", {"answer": "offline report"})]
+        )
+
+        def slow_response(*args, **kwargs):
+            time.sleep(0.6)
+            name, arguments = next(calls)
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                tool_calls=[
+                    ChatMessageToolCall(
+                        id="call",
+                        type="function",
+                        function=ChatMessageToolCallFunction(name=name, arguments=arguments),
+                    )
+                ],
+            )
+
+        managed_agent = ToolCallingAgent(
+            tools=[no_input_tool], model=managed_model, name="reporter", description="Writes a report.", max_steps=3
+        )
+        manager = CodeAgent(
+            tools=[],
+            model=Model(),
+            managed_agents=[managed_agent],
+            executor_kwargs={"timeout_seconds": 1},
+            max_steps=1,
+        )
+        request = ChatMessage(role=MessageRole.ASSISTANT, content='<code>final_answer(reporter(task="Report"))</code>')
+        with (
+            patch.object(managed_model, "generate", side_effect=slow_response) as generate,
+            patch.object(manager.model, "generate", return_value=request),
+        ):
+            result = manager.run("Get the report.", return_full_result=True)
+
+        assert generate.call_count == 3
+        assert result.state == "success"
+        assert "offline report" in result.output
 
     def test_timeout_decorator_completes_within_limit(self):
         """Test that code completing within the timeout limit works correctly."""
