@@ -22,7 +22,7 @@ import logging
 import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
@@ -153,7 +153,7 @@ DANGEROUS_FUNCTIONS = [
 ]
 
 
-def check_safer_result(result: Any, static_tools: dict[str, Callable] = None, authorized_imports: list[str] = None):
+def check_safer_result(result: Any, static_tools: dict[str, Callable] = None, authorized_imports: Sequence[str] = None):
     """
     Checks if a result is safer according to authorized imports and static tools.
 
@@ -357,7 +357,7 @@ def fix_final_answer_code(code: str) -> str:
     return code
 
 
-def build_import_tree(authorized_imports: list[str]) -> dict[str, Any]:
+def build_import_tree(authorized_imports: Sequence[str]) -> dict[str, Any]:
     tree = {}
     for import_path in authorized_imports:
         parts = import_path.split(".")
@@ -369,7 +369,7 @@ def build_import_tree(authorized_imports: list[str]) -> dict[str, Any]:
     return tree
 
 
-def check_import_authorized(import_to_check: str, authorized_imports: list[str]) -> bool:
+def check_import_authorized(import_to_check: str, authorized_imports: Sequence[str]) -> bool:
     current_node = build_import_tree(authorized_imports)
     for part in import_to_check.split("."):
         if "*" in current_node:
@@ -385,7 +385,7 @@ def evaluate_attribute(
     state: dict[str, Any],
     static_tools: dict[str, Callable],
     custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
+    authorized_imports: Sequence[str],
 ) -> Any:
     if expression.attr.startswith("__") and expression.attr.endswith("__"):
         raise InterpreterError(f"Forbidden access to dunder attribute: {expression.attr}")
@@ -640,7 +640,7 @@ def evaluate_augassign(
     state: dict[str, Any],
     static_tools: dict[str, Callable],
     custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
+    authorized_imports: Sequence[str],
 ) -> Any:
     def get_current_value(target: ast.AST) -> Any:
         if isinstance(target, ast.Name):
@@ -650,8 +650,7 @@ def evaluate_augassign(
             key = evaluate_ast(target.slice, state, static_tools, custom_tools, authorized_imports)
             return obj[key]
         elif isinstance(target, ast.Attribute):
-            obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
-            return getattr(obj, target.attr)
+            return evaluate_attribute(target, state, static_tools, custom_tools, authorized_imports)
         elif isinstance(target, ast.Tuple):
             return tuple(get_current_value(elt) for elt in target.elts)
         elif isinstance(target, ast.List):
@@ -797,7 +796,7 @@ def set_value(
     state: dict[str, Any],
     static_tools: dict[str, Callable],
     custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
+    authorized_imports: Sequence[str],
 ) -> None:
     if isinstance(target, ast.Name):
         if target.id in static_tools:
@@ -846,6 +845,8 @@ def set_value(
         key = evaluate_ast(target.slice, state, static_tools, custom_tools, authorized_imports)
         obj[key] = value
     elif isinstance(target, ast.Attribute):
+        if target.attr.startswith("__") and target.attr.endswith("__"):
+            raise InterpreterError(f"Forbidden access to dunder attribute: {target.attr}")
         obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
         setattr(obj, target.attr, value)
 
@@ -1613,7 +1614,7 @@ def evaluate_python_code(
     static_tools: dict[str, Callable] | None = None,
     custom_tools: dict[str, Callable] | None = None,
     state: dict[str, Any] | None = None,
-    authorized_imports: list[str] = BASE_BUILTIN_MODULES,
+    authorized_imports: Sequence[str] = BASE_BUILTIN_MODULES,
     max_print_outputs_length: int = DEFAULT_MAX_LEN_OUTPUT,
     timeout_seconds: int | None = MAX_EXECUTION_TIME_SECONDS,
 ):
@@ -1652,6 +1653,7 @@ def evaluate_python_code(
         state = {}
     static_tools = static_tools.copy() if static_tools is not None else {}
     custom_tools = custom_tools if custom_tools is not None else {}
+    authorized_imports = tuple(authorized_imports)
     state["_print_outputs"] = PrintContainer()
     state["_operations_count"] = {"counter": 0}
 
