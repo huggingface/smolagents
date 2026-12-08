@@ -109,6 +109,41 @@ class TestAgentImage:
         assert os.path.exists(path)
 
 
+class TestAgentImageSerializationFailure:
+    """Regression tests for #3423: temp dir leak and stale _path on save failure."""
+
+    def test_failed_save_does_not_leak_temp_dir(self):
+        """When save() fails, the temp directory must be cleaned up."""
+        with tempfile.TemporaryDirectory() as sandbox:
+            orig_tempdir = tempfile.tempdir
+            tempfile.tempdir = sandbox
+            try:
+                # CMYK mode cannot be saved as PNG
+                img = AgentImage(PIL.Image.new("CMYK", (4, 4)))
+                with unittest.TestCase().assertRaises(OSError):
+                    img.to_string()
+                # No temp directories should remain
+                leaked = list(os.scandir(sandbox))
+                assert leaked == [], f"Leaked temp entries: {[e.name for e in leaked]}"
+            finally:
+                tempfile.tempdir = orig_tempdir
+
+    def test_failed_save_does_not_cache_stale_path(self):
+        """After save() fails, _path must remain None so the next call re-attempts."""
+        img = AgentImage(PIL.Image.new("CMYK", (4, 4)))
+        with unittest.TestCase().assertRaises(OSError):
+            img.to_string()
+        assert img._path is None, f"_path should be None after failure, got {img._path!r}"
+
+    def test_successful_save_still_works(self):
+        """Sanity check: the happy path is unaffected by the fix."""
+        img = AgentImage(PIL.Image.new("RGB", (4, 4)))
+        path = img.to_string()
+        assert os.path.exists(path)
+        # Second call returns the cached path
+        assert img.to_string() == path
+
+
 class AgentTextTests(unittest.TestCase):
     def test_from_string(self):
         string = "Hey!"

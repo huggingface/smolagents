@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -110,3 +112,22 @@ def test_vision_web_browser_main():
     # agent.run
     assert len(mock_code_agent.return_value.run.call_args_list) == 1
     assert mock_code_agent.return_value.run.call_args.args == ("test_prompt" + helium_instructions,)
+
+
+def test_python_m_smolagents_help():
+    """python -m smolagents --help must work without RuntimeWarning.
+
+    Regression test for https://github.com/huggingface/smolagents/issues/3410:
+    running `python -m smolagents` raised "No module named smolagents.__main__"
+    and `python -m smolagents.cli` emitted a RuntimeWarning because
+    smolagents/__init__.py pre-imports smolagents.cli before the -m run begins.
+    """
+    result = subprocess.run(
+        [sys.executable, "-W", "error::RuntimeWarning", "-m", "smolagents", "--help"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, (
+        f"python -m smolagents --help exited {result.returncode}.\nstdout: {result.stdout}\nstderr: {result.stderr}"
+    )
+    assert "smolagent" in result.stdout, f"Expected 'smolagent' in usage output, got:\n{result.stdout}"
