@@ -30,6 +30,47 @@ if TYPE_CHECKING:
     from mcpadapt.core import StdioServerParameters
 
 
+def _patch_input_schema_properties(mcp_tool) -> None:
+    """Ensure an MCP tool's inputSchema has a ``properties`` key.
+
+    The MCP spec allows ``inputSchema`` without ``properties`` for tools that take no
+    arguments (e.g. ``{"type": "object", "additionalProperties": false}``). Several SDKs
+    (notably the official Go SDK) emit exactly that shape for no-argument tools.
+    ``mcpadapt``'s ``SmolAgentsAdapter.adapt`` accesses ``inputSchema["properties"]``
+    unconditionally and raises ``KeyError`` when it is missing, which prevents *any*
+    tools from the server from loading at all.
+
+    This helper patches the adapter input so the no-argument tool loads with an empty
+    ``inputs`` dict instead.  It mutates ``mcp_tool.inputSchema`` in place because
+    ``mcp.types.Tool.inputSchema`` is a plain ``dict``.
+    """
+    if "properties" not in mcp_tool.inputSchema:
+        mcp_tool.inputSchema = {**mcp_tool.inputSchema, "properties": {}}
+
+
+class _PatchedSmolAgentsAdapter:
+    """Thin wrapper around :class:`mcpadapt.smolagents_adapter.SmolAgentsAdapter`.
+
+    Same behaviour as the upstream adapter, except ``adapt`` pre-processes each
+    tool's ``inputSchema`` through :func:`_patch_input_schema_properties` before
+    delegating, so tools with no declared arguments load cleanly.
+    """
+
+    def __init__(self, structured_output: bool = False):
+        # Local import keeps the import path lazy, matching the original MCPClient flow.
+        from mcpadapt.smolagents_adapter import SmolAgentsAdapter
+
+        self._inner = SmolAgentsAdapter(structured_output=structured_output)
+
+    def adapt(self, func, mcp_tool):
+        _patch_input_schema_properties(mcp_tool)
+        return self._inner.adapt(func, mcp_tool)
+
+    # Pass through everything else mcpadapt may touch.
+    def __getattr__(self, item):
+        return getattr(self._inner, item)
+
+
 class MCPClient:
     """Manages the connection to an MCP server and make its tools available to SmolAgents.
 
@@ -102,7 +143,6 @@ class MCPClient:
 
         try:
             from mcpadapt.core import MCPAdapt
-            from mcpadapt.smolagents_adapter import SmolAgentsAdapter
         except ModuleNotFoundError:
             raise ModuleNotFoundError("Please install 'mcp' extra to use MCPClient: `pip install 'smolagents[mcp]'`")
         if isinstance(server_parameters, dict):
@@ -116,7 +156,7 @@ class MCPClient:
                 )
         adapter_kwargs = adapter_kwargs or {}
         self._adapter = MCPAdapt(
-            server_parameters, SmolAgentsAdapter(structured_output=structured_output), **adapter_kwargs
+            server_parameters, _PatchedSmolAgentsAdapter(structured_output=structured_output), **adapter_kwargs
         )
         self._tools: list[Tool] | None = None
         self.connect()
