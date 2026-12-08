@@ -1615,10 +1615,11 @@ class InferenceClientModel(ApiModel):
             else:
                 client_kwargs.setdefault(key, None)
 
-        # `HF_TOKEN` is only the last fallback: a token given through `client_kwargs` wins.
+        # `HF_TOKEN` is only the last fallback: a token given through `client_kwargs` wins,
+        # and `InferenceClient` resolves `api_key` as an alias of `token` on its own.
         if token is None:
             token = client_kwargs.get("token")
-        if token is None:
+        if token is None and client_kwargs.get("api_key") is None:
             token = os.getenv("HF_TOKEN")
         if token is not None:
             client_kwargs["token"] = token

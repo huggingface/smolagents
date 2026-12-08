@@ -459,6 +459,9 @@ class TestInferenceClientModel:
 
         assert (model.client.token, model.client.timeout) == ("hf_from_env", 120)
 
+        model = InferenceClientModel(model_id="test-model", client_kwargs={"api_key": "hf_from_client_kwargs"})
+        assert model.client.token == "hf_from_client_kwargs"
+
     def test_base_url_from_client_kwargs_is_never_mixed_with_model(self):
         """A `client_kwargs` base URL replaces the model, and an explicit one wins (#3397)."""
         model = InferenceClientModel(
