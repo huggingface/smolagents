@@ -140,7 +140,7 @@ with CodeAgent(
     model=InferenceClientModel(),
     tools=[],
     executor_type="amber",
-    executor_kwargs={"network": "none"},
+    executor_kwargs={"network": None},
 ) as agent:
     agent.run("Compute the first ten square numbers.")
 ```
