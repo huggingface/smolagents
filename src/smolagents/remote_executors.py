@@ -1162,9 +1162,9 @@ class AmberExecutor(RemotePythonExecutor):
         site_url (str, optional): Amber site URL. Defaults to the SDK's configured site.
         size (str, default "mu"): Amber sandbox size.
         template (str, optional): Amber template with Python 3.
-        network (str, default "public"): Amber network policy. Use "none" to disable network access.
+        network (str | None, default "public"): Use None to block public egress while allowing the Amber model gateway.
         allow_hosts (list[str], optional): The current Amber SDK requires this to be empty.
-        ttl_seconds (int, default 3600): Sandbox lease in seconds.
+        ttl_seconds (int, default 3600): Renewable sandbox lease in seconds.
         timeout (float, default 60.0): Timeout for each command in seconds.
         allow_pickle (bool, default False): Enable the inherited, unsafe pickle fallback for trusted environments.
     """
@@ -1178,26 +1178,31 @@ class AmberExecutor(RemotePythonExecutor):
         site_url: str | None = None,
         size: str = "mu",
         template: str | None = None,
-        network: str = "public",
+        network: str | None = "public",
         allow_hosts: list[str] | None = None,
         ttl_seconds: int = 3600,
         timeout: float = 60.0,
         allow_pickle: bool = False,
     ):
         super().__init__(additional_imports, logger, allow_pickle)
+        if network == "none":
+            raise ValueError(
+                "Amber does not support full zero-egress isolation. "
+                "Use network=None to block public egress while allowing the Amber model gateway."
+            )
+        if network not in (None, "public"):
+            raise ValueError("AmberExecutor network must be 'public' or None.")
+        if allow_hosts:
+            raise ValueError("Amber does not support allow_hosts.")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("AmberExecutor timeout must be positive and finite.")
+
         try:
             from amber_sdk import AmberClient
         except ModuleNotFoundError:
             raise ModuleNotFoundError(
                 "Please install 'amber' extra to use AmberExecutor: pip install 'smolagents[amber]'"
             ) from None
-
-        if allow_hosts:
-            raise ValueError("Amber does not support allow_hosts. Use network='none' to disable network access.")
-        if network not in {"public", "none"}:
-            raise ValueError("AmberExecutor network must be 'public' or 'none'.")
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError("AmberExecutor timeout must be positive and finite.")
 
         self.timeout = timeout
         self.network = network
@@ -1218,8 +1223,7 @@ class AmberExecutor(RemotePythonExecutor):
                     size=size,
                     name=name,
                     template=template,
-                    # SDK 0.2.0 only accepts an explicit "public". Omit it for Amber's isolated default.
-                    network=None if network == "none" else network,
+                    network=network,
                     ttl_seconds=ttl_seconds,
                 )
             except BaseException:
@@ -1229,8 +1233,9 @@ class AmberExecutor(RemotePythonExecutor):
                 )
                 raise
             resources.callback(self._release, self.sandbox.delete, logger, "Could not delete the Amber sandbox.")
-            if network == "none" and self.sandbox.info.raw.get("network") != "none":
-                raise AgentError("Amber did not confirm network isolation. The sandbox was closed.", self.logger)
+            resources.enter_context(self.sandbox.lease_heartbeat(ttl_seconds))
+            if network is None and self.sandbox.info.raw.get("network") != "none":
+                raise AgentError("Amber did not confirm restricted egress. The sandbox was closed.", self.logger)
             self.sandbox.exec_detached(["python3", "-c", _AMBER_KERNEL, self._directory])
             self.run_code_raise_errors("")
             self.installed_packages = self.install_packages(additional_imports)
@@ -1287,7 +1292,7 @@ class AmberExecutor(RemotePythonExecutor):
 
     def install_packages(self, additional_imports: list[str]) -> list[str]:
         packages = [package for package in additional_imports if package != "*"]
-        if not packages or self.network == "none":
+        if not packages or self.network is None:
             return []
         self._run_command(
             ["python3", "-m", "pip", "install", "--target", f"{self._directory}/packages", "--", *packages]
@@ -1295,7 +1300,7 @@ class AmberExecutor(RemotePythonExecutor):
         return packages
 
     def cleanup(self):
-        """Delete the sandbox and close the Amber client."""
+        """Stop the lease heartbeat, delete the sandbox, and close the Amber client."""
         self._cleanup()
 
     def __enter__(self):

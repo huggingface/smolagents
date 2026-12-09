@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import docker
 import PIL.Image
@@ -663,6 +663,8 @@ class TestAmberExecutorUnit:
                 "network": "public",
                 "ttl_seconds": 120,
             }
+            sandbox.lease_heartbeat.assert_called_once_with(120)
+            sandbox.lease_heartbeat.return_value.__enter__.assert_called_once()
             command = sandbox.exec.call_args.args[0]
             assert command[:4] == ["python3", "-m", "pip", "install"]
             assert command[-2:] == ["--", "example==1.0"]
@@ -672,18 +674,30 @@ class TestAmberExecutorUnit:
             executor.cleanup()
         sandbox.delete.assert_called_once()
         client.close.assert_called_once()
+        client.assert_has_calls(
+            [
+                call.create().lease_heartbeat().__exit__(sandbox.lease_heartbeat.return_value, None, None, None),
+                call.create().delete(),
+                call.close(),
+            ]
+        )
 
     def test_allowlist_rejected_before_provisioning(self, amber_client):
         with pytest.raises(ValueError, match="does not support allow_hosts"):
             AmberExecutor([], MagicMock(), allow_hosts=["example.org"])
         amber_client.assert_not_called()
 
-    def test_isolated_network_must_be_confirmed_before_running_commands(self, amber_client):
+    def test_zero_egress_rejected_before_provisioning(self, amber_client):
+        with pytest.raises(ValueError, match="does not support full zero-egress isolation"):
+            AmberExecutor([], MagicMock(), network="none")
+        amber_client.assert_not_called()
+
+    def test_restricted_egress_must_be_confirmed_before_running_commands(self, amber_client):
         client = amber_client.return_value
         sandbox = client.create.return_value
         sandbox.info.raw = {"network": "public"}
-        with pytest.raises(AgentError, match="did not confirm network isolation"):
-            AmberExecutor([], MagicMock(), network="none")
+        with pytest.raises(AgentError, match="did not confirm restricted egress"):
+            AmberExecutor([], MagicMock(), network=None)
         assert client.create.call_args.kwargs["network"] is None
         sandbox.exec.assert_not_called()
         sandbox.delete.assert_called_once()
@@ -715,8 +729,26 @@ class TestAmberExecutorUnit:
         with pytest.raises(AgentError, match="Communication with the Amber sandbox failed") as error:
             AmberExecutor([], MagicMock())
         assert "secret host details" not in str(error.value)
-        sandbox.delete.assert_called_once()
-        client.close.assert_called_once()
+        sandbox.lease_heartbeat.assert_called_once_with(3600)
+        sandbox.lease_heartbeat.return_value.__enter__.assert_called_once()
+        client.assert_has_calls(
+            [
+                call.create().lease_heartbeat().__exit__(sandbox.lease_heartbeat.return_value, None, None, None),
+                call.create().delete(),
+                call.close(),
+            ]
+        )
+
+    def test_heartbeat_start_failure_releases_the_sandbox(self, amber_client):
+        client = amber_client.return_value
+        sandbox = client.create.return_value
+        sandbox.lease_heartbeat.return_value.__enter__.side_effect = RuntimeError("private transport detail")
+
+        with pytest.raises(RuntimeError, match="Could not initialize AmberExecutor") as error:
+            AmberExecutor([], MagicMock())
+        assert "private transport detail" not in str(error.value)
+        sandbox.exec_detached.assert_not_called()
+        client.assert_has_calls([call.create().delete(), call.close()])
 
     def test_lost_create_reply_recovers_named_sandbox(self, amber_client):
         client = amber_client.return_value
@@ -740,7 +772,7 @@ class TestAmberExecutorUnit:
             process = subprocess.Popen([sys.executable, "-S", *argv[1:]])
 
         def execute(argv, stdin, timeout):
-            assert argv[2] != "pip", "network='none' tried to install packages"
+            assert argv[2] != "pip", "Restricted egress tried to install packages"
             result = subprocess.run(
                 [sys.executable, *argv[1:]],
                 input=stdin.encode() if stdin else b"",
@@ -753,7 +785,7 @@ class TestAmberExecutorUnit:
         sandbox.exec.side_effect = execute
         try:
             with pytest.raises(RuntimeError, match="exit the context"):
-                with AmberExecutor(["preinstalled"], MagicMock(), network="none") as executor:
+                with AmberExecutor(["preinstalled"], MagicMock(), network=None) as executor:
                     assert executor.installed_packages == []
                     assert executor("count = 40") == CodeOutput(None, "", False)
                     assert executor("count += 2\nprint('ready')\ncount") == CodeOutput("42", "ready\n", False)

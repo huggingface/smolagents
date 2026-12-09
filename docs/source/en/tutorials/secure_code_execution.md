@@ -145,9 +145,9 @@ with CodeAgent(
     agent.run("Compute the first ten square numbers.")
 ```
 
-One sandbox keeps the agent's Python variables and imports across steps. The context manager deletes the sandbox on exit. Amber gives the sandbox a one-hour lease by default. Use `executor_kwargs` to choose a sandbox size, template, TTL, and command timeout.
+One sandbox keeps the agent's Python variables and imports across steps. The context manager deletes the sandbox on exit. The executor renews the sandbox's one-hour lease by default while it is open. Use `executor_kwargs` to choose a sandbox size, template, TTL, and command timeout.
 
-Amber uses public networking by default for package installation. With `network="none"`, use packages already available in the template. The Amber SDK does not provide per-host egress allowlists, so leave `allow_hosts` empty.
+Amber uses public networking by default for package installation. Set `network=None` to block public egress while allowing the Amber model gateway. In this mode, use packages already available in the template. Full zero-egress isolation is unavailable, so `network="none"` is rejected. Leave `allow_hosts` empty because Amber does not support per-host egress allowlists.
 
 ### Blaxel setup
 
