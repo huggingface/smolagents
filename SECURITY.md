@@ -77,7 +77,7 @@ Understanding these saves everyone time — most of what we close as not-a-vulne
 
 We *will* treat as a vulnerability anything that breaks one of these protections — e.g. code executing despite `safetensors`-only loading, or a pinned revision being bypassed.
 
-**The local code executor is not a security boundary.** Running model-authored or otherwise untrusted code safely requires one of the documented sandboxed backends (e.g. E2B, Docker, Modal). The local executor makes no isolation guarantee; escaping it, reading the host filesystem, or reaching the network from it is expected and out of scope. Reports against a *sandboxed* backend that demonstrate a real escape are in scope.
+**The local code executor is not a security boundary.** Running model-authored or otherwise untrusted code safely requires one of the documented sandboxed backends (e.g. Amber, E2B, Docker, Modal). The local executor makes no isolation guarantee; escaping it, reading the host filesystem, or reaching the network from it is expected and out of scope. Reports against a *sandboxed* backend that demonstrate a real escape are in scope.
 
 **Conversion, CLI, and developer utilities are operator tools.** Scripts you run yourself against inputs you chose (format converters, training/utility CLIs, dev helpers) are not a library API attack surface. Behaviors such as a script deserializing a file you pointed it at are within the operator's trust.
 

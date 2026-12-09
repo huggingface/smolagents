@@ -1,6 +1,12 @@
+import gc
 import importlib
 import io
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 from textwrap import dedent
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import docker
@@ -12,6 +18,7 @@ from smolagents.default_tools import FinalAnswerTool, WikipediaSearchTool
 from smolagents.local_python_executor import CodeOutput
 from smolagents.monitoring import AgentLogger, LogLevel
 from smolagents.remote_executors import (
+    AmberExecutor,
     BlaxelExecutor,
     DockerExecutor,
     E2BExecutor,
@@ -615,3 +622,156 @@ class TestBlaxelExecutorUnit:
         assert mock_delete_sandbox.sync.called
         # Verify sandbox reference was cleaned up
         assert not hasattr(executor, "sandbox")
+
+
+class TestAmberExecutorUnit:
+    @pytest.fixture
+    def amber_client(self, monkeypatch):
+        factory = MagicMock()
+        monkeypatch.setitem(sys.modules, "amber_sdk", SimpleNamespace(AmberClient=factory))
+        sandbox = factory.return_value.create.return_value
+        sandbox.info.raw = {"network": "none"}
+        sandbox.exec.return_value = SimpleNamespace(ok=True, stdout=b'{"output":null,"logs":""}')
+        return factory
+
+    def test_missing_sdk(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "amber_sdk", None)
+        with pytest.raises(ModuleNotFoundError, match=r"pip install 'smolagents\[amber\]'"):
+            AmberExecutor([], MagicMock())
+
+    def test_package_install_uses_arguments_and_cleanup_is_idempotent(self, amber_client):
+        client = amber_client.return_value
+        sandbox = client.create.return_value
+        executor = AmberExecutor(
+            ["example==1.0"],
+            MagicMock(),
+            api_key="test-key",
+            site_url="https://amber.example",
+            size="s",
+            template="test-template",
+            ttl_seconds=120,
+            timeout=7,
+        )
+        try:
+            amber_client.assert_called_once_with(
+                api_key="test-key", site_url="https://amber.example", timeout=7, browser_login=False
+            )
+            assert client.create.call_args.kwargs == {
+                "size": "s",
+                "name": executor._directory.rsplit("/", 1)[-1],
+                "template": "test-template",
+                "network": "public",
+                "ttl_seconds": 120,
+            }
+            command = sandbox.exec.call_args.args[0]
+            assert command[:4] == ["python3", "-m", "pip", "install"]
+            assert command[-2:] == ["--", "example==1.0"]
+            assert executor.installed_packages == ["example==1.0"]
+        finally:
+            executor.cleanup()
+            executor.cleanup()
+        sandbox.delete.assert_called_once()
+        client.close.assert_called_once()
+
+    def test_allowlist_rejected_before_provisioning(self, amber_client):
+        with pytest.raises(ValueError, match="does not support allow_hosts"):
+            AmberExecutor([], MagicMock(), allow_hosts=["example.org"])
+        amber_client.assert_not_called()
+
+    def test_isolated_network_must_be_confirmed_before_running_commands(self, amber_client):
+        client = amber_client.return_value
+        sandbox = client.create.return_value
+        sandbox.info.raw = {"network": "public"}
+        with pytest.raises(AgentError, match="did not confirm network isolation"):
+            AmberExecutor([], MagicMock(), network="none")
+        assert client.create.call_args.kwargs["network"] is None
+        sandbox.exec.assert_not_called()
+        sandbox.delete.assert_called_once()
+        client.close.assert_called_once()
+
+    def test_cleanup_when_an_executor_is_collected(self, amber_client):
+        client = amber_client.return_value
+        executor = AmberExecutor([], MagicMock())
+        del executor
+        gc.collect()
+        client.create.return_value.delete.assert_called_once()
+        client.close.assert_called_once()
+
+    def test_cleanup_closes_client_when_delete_fails(self, amber_client):
+        client = amber_client.return_value
+        sandbox = client.create.return_value
+        sandbox.delete.side_effect = RuntimeError("private transport detail")
+        logger = MagicMock()
+        with AmberExecutor([], logger):
+            pass
+        sandbox.delete.assert_called_once()
+        client.close.assert_called_once()
+        logger.log_error.assert_called_once_with("Could not delete the Amber sandbox.")
+
+    def test_setup_failure_deletes_sandbox_and_closes_client(self, amber_client):
+        client = amber_client.return_value
+        sandbox = client.create.return_value
+        sandbox.exec.side_effect = RuntimeError("secret host details")
+        with pytest.raises(AgentError, match="Communication with the Amber sandbox failed") as error:
+            AmberExecutor([], MagicMock())
+        assert "secret host details" not in str(error.value)
+        sandbox.delete.assert_called_once()
+        client.close.assert_called_once()
+
+    def test_lost_create_reply_recovers_named_sandbox(self, amber_client):
+        client = amber_client.return_value
+        client.create.side_effect = ConnectionError("lost reply")
+        client.list.return_value = [SimpleNamespace(id="created-box")]
+        with pytest.raises(RuntimeError, match="Could not initialize AmberExecutor"):
+            AmberExecutor([], MagicMock())
+        client.list.assert_called_once_with(name=client.create.call_args.kwargs["name"])
+        client.delete.assert_called_once_with("created-box")
+        client.close.assert_called_once()
+
+    def test_state_variables_tools_logs_and_errors(self, amber_client):
+        client = amber_client.return_value
+        sandbox = client.create.return_value
+        process = None
+        directory = None
+
+        def start(argv):
+            nonlocal process, directory
+            directory = Path(argv[3])
+            process = subprocess.Popen([sys.executable, "-S", *argv[1:]])
+
+        def execute(argv, stdin, timeout):
+            assert argv[2] != "pip", "network='none' tried to install packages"
+            result = subprocess.run(
+                [sys.executable, *argv[1:]],
+                input=stdin.encode() if stdin else b"",
+                capture_output=True,
+                timeout=timeout,
+            )
+            return SimpleNamespace(ok=result.returncode == 0, stdout=result.stdout)
+
+        sandbox.exec_detached.side_effect = start
+        sandbox.exec.side_effect = execute
+        try:
+            with pytest.raises(RuntimeError, match="exit the context"):
+                with AmberExecutor(["preinstalled"], MagicMock(), network="none") as executor:
+                    assert executor.installed_packages == []
+                    assert executor("count = 40") == CodeOutput(None, "", False)
+                    assert executor("count += 2\nprint('ready')\ncount") == CodeOutput("42", "ready\n", False)
+                    with pytest.raises(AgentError, match="ValueError: bad cell"):
+                        executor("raise ValueError('bad cell')")
+                    executor.send_variables({"values": (2, 5)})
+                    original_source = getattr(FinalAnswerTool.forward, "__source__", None)
+                    executor.send_tools({"final_answer": FinalAnswerTool()})
+                    assert getattr(FinalAnswerTool.forward, "__source__", None) == original_source
+                    answer = executor("final_answer((count + sum(values), b'ok'))")
+                    assert answer == CodeOutput((49, b"ok"), "", True)
+                    assert "This content has been truncated" in executor("print('x' * 60_000)").logs
+                    raise RuntimeError("exit the context")
+        finally:
+            if process is not None:
+                process.terminate()
+                process.wait(timeout=5)
+            if directory is not None:
+                shutil.rmtree(directory)
+        sandbox.delete.assert_called_once()
+        client.close.assert_called_once()

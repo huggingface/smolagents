@@ -180,6 +180,11 @@ Extras for handling different types of media and input:
 Extras for executing code remotely:
 <hfoptions id="installation">
 <hfoption id="pip">
+- **amber**: Add support for Amber sandboxes.
+  ```bash
+  pip install "smolagents[amber]"
+  ```
+
 - **blaxel**: Add support for Blaxel sandboxes - fast-launching VMs with hibernation (recommended).
   ```bash
   pip install "smolagents[blaxel]"
@@ -194,6 +199,11 @@ Extras for executing code remotely:
   ```
 </hfoption>
 <hfoption id="uv">
+- **amber**: Add support for Amber sandboxes.
+  ```bash
+  uv pip install "smolagents[amber]"
+  ```
+
 - **blaxel**: Add support for Blaxel sandboxes - fast-launching VMs with hibernation (recommended).
   ```bash
   uv pip install "smolagents[blaxel]"

@@ -17,12 +17,15 @@
 import base64
 import inspect
 import json
+import math
+import os
 import pickle
 import re
 import secrets
 import time
 import uuid
-from contextlib import closing
+import weakref
+from contextlib import ExitStack, closing
 from io import BytesIO
 from textwrap import dedent
 from typing import Any, Optional
@@ -32,14 +35,14 @@ import requests
 from requests.exceptions import RequestException
 
 from .default_tools import FinalAnswerTool
-from .local_python_executor import CodeOutput, PythonExecutor
+from .local_python_executor import DEFAULT_MAX_LEN_OUTPUT, CodeOutput, PythonExecutor
 from .monitoring import LogLevel
 from .serialization import SafeSerializer, SerializationError
 from .tools import Tool, get_tools_definition_code
-from .utils import AgentError
+from .utils import AgentError, truncate_content
 
 
-__all__ = ["BlaxelExecutor", "E2BExecutor", "ModalExecutor", "DockerExecutor"]
+__all__ = ["AmberExecutor", "BlaxelExecutor", "E2BExecutor", "ModalExecutor", "DockerExecutor"]
 
 
 try:
@@ -168,6 +171,7 @@ locals().update(vars_dict)
         def forward(self, *args, **kwargs) -> Any:
             import base64
             import json
+            from importlib import import_module
             from io import BytesIO
 
             # Baked in from closure at patch time
@@ -201,11 +205,10 @@ locals().update(vars_dict)
                 elif isinstance(obj, frozenset):
                     return {"__type__": "frozenset", "data": [_to_json_safe(item) for item in obj]}
 
-                # Try PIL Image
+                # Keep optional dependencies lazy in the exported tool source.
                 try:
-                    import PIL.Image
-
-                    if isinstance(obj, PIL.Image.Image):
+                    image = import_module("PIL.Image")
+                    if isinstance(obj, image.Image):
                         buffer = BytesIO()
                         obj.save(buffer, format="PNG")
                         return {"__type__": "PIL.Image", "data": base64.b64encode(buffer.getvalue()).decode()}
@@ -232,8 +235,7 @@ locals().update(vars_dict)
 
                 # Try numpy if available
                 try:
-                    import numpy as np
-
+                    np = import_module("numpy")
                     if isinstance(obj, np.ndarray):
                         return {"__type__": "ndarray", "data": obj.tolist(), "dtype": str(obj.dtype)}
                     elif isinstance(obj, (np.integer, np.floating)):
@@ -293,12 +295,13 @@ locals().update(vars_dict)
         # Rename the original forward method to _forward
         # - Get the original forward method function from the final_answer_tool instance
         original_forward_function = final_answer_tool.forward.__func__
-        # - Set the new _forward method function to the _FinalAnswerTool class
-        _FinalAnswerTool._forward = original_forward_function
-        # - Update the source code of the new forward method to match the original but with the new name
-        _FinalAnswerTool._forward.__source__ = inspect.getsource(original_forward_function).replace(
-            "def forward(", "def _forward("
-        )
+
+        # Keep the rewritten source on the wrapper so local tools retain their original source.
+        def _forward(self, *args, **kwargs):
+            return original_forward_function(self, *args, **kwargs)
+
+        _forward.__source__ = inspect.getsource(original_forward_function).replace("def forward(", "def _forward(")
+        _FinalAnswerTool._forward = _forward
 
         # Set the new class as the class of the final_answer_tool instance
         final_answer_tool.__class__ = _FinalAnswerTool
@@ -1074,3 +1077,229 @@ class BlaxelExecutor(RemotePythonExecutor):
             self.cleanup()
         except Exception:
             pass  # Silently ignore errors during cleanup
+
+
+_AMBER_KERNEL = dedent("""
+    import ast
+    import contextlib
+    import importlib
+    import io
+    import json
+    import os
+    import socket
+    import sys
+    import traceback
+
+    directory = sys.argv[1]
+    os.mkdir(directory, 0o700)
+    sys.path.insert(0, os.path.join(directory, "packages"))
+    namespace = {"__name__": "__main__"}
+
+    def execute(code):
+        logs = io.StringIO()
+        reply = {"output": None}
+        try:
+            importlib.invalidate_caches()
+            with contextlib.redirect_stdout(logs), contextlib.redirect_stderr(logs):
+                cell = ast.parse(code, filename="<amber>")
+                last = cell.body.pop() if cell.body and isinstance(cell.body[-1], ast.Expr) else None
+                exec(compile(cell, "<amber>", "exec"), namespace)
+                if last is not None:
+                    value = eval(compile(ast.Expression(last.value), "<amber>", "eval"), namespace)
+                    if value is not None:
+                        reply["output"] = repr(value)
+        except BaseException as error:
+            if type(error).__name__ == "FinalAnswerException":
+                reply["final_answer"] = str(error)
+            else:
+                reply["error"] = traceback.format_exc()
+        reply["logs"] = logs.getvalue()
+        return reply
+
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(os.path.join(directory, "kernel.sock"))
+        listener.listen()
+        while True:
+            connection, _ = listener.accept()
+            with connection, connection.makefile("r", encoding="utf-8") as request:
+                try:
+                    reply = execute(json.load(request))
+                    connection.sendall(json.dumps(reply).encode())
+                except (OSError, ValueError):
+                    pass  # A bridge can disconnect while an execution is finishing.
+""")
+
+_AMBER_EXECUTE_CELL = dedent("""
+    import shutil
+    import socket
+    import sys
+    import time
+
+    with socket.socket(socket.AF_UNIX) as connection:
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                connection.connect(sys.argv[1])
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.025)
+        connection.sendall(sys.stdin.buffer.read())
+        connection.shutdown(socket.SHUT_WR)
+        with connection.makefile("rb") as response:
+            shutil.copyfileobj(response, sys.stdout.buffer)
+""")
+
+
+class AmberExecutor(RemotePythonExecutor):
+    """Execute Python in a stateful Amber sandbox.
+
+    Args:
+        additional_imports (list[str]): Packages to install when the sandbox has network access.
+        logger (AgentLogger): Logger for the executor.
+        api_key (str, optional): Amber API key. Defaults to AMBER_API_KEY or the SDK's saved login.
+        site_url (str, optional): Amber site URL. Defaults to the SDK's configured site.
+        size (str, default "mu"): Amber sandbox size.
+        template (str, optional): Amber template with Python 3.
+        network (str, default "public"): Amber network policy. Use "none" to disable network access.
+        allow_hosts (list[str], optional): The current Amber SDK requires this to be empty.
+        ttl_seconds (int, default 3600): Sandbox lease in seconds.
+        timeout (float, default 60.0): Timeout for each command in seconds.
+        allow_pickle (bool, default False): Enable the inherited, unsafe pickle fallback for trusted environments.
+    """
+
+    def __init__(
+        self,
+        additional_imports: list[str],
+        logger,
+        *,
+        api_key: str | None = None,
+        site_url: str | None = None,
+        size: str = "mu",
+        template: str | None = None,
+        network: str = "public",
+        allow_hosts: list[str] | None = None,
+        ttl_seconds: int = 3600,
+        timeout: float = 60.0,
+        allow_pickle: bool = False,
+    ):
+        super().__init__(additional_imports, logger, allow_pickle)
+        try:
+            from amber_sdk import AmberClient
+        except ModuleNotFoundError:
+            raise ModuleNotFoundError(
+                "Please install 'amber' extra to use AmberExecutor: pip install 'smolagents[amber]'"
+            ) from None
+
+        if allow_hosts:
+            raise ValueError("Amber does not support allow_hosts. Use network='none' to disable network access.")
+        if network not in {"public", "none"}:
+            raise ValueError("AmberExecutor network must be 'public' or 'none'.")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("AmberExecutor timeout must be positive and finite.")
+
+        self.timeout = timeout
+        self.network = network
+        name = f"smolagents-{secrets.token_hex(8)}"
+        self._directory = f"/tmp/{name}"
+        resources = ExitStack()
+        self._cleanup = weakref.finalize(self, resources.close)
+        try:
+            client = AmberClient(
+                api_key=os.getenv("AMBER_API_KEY") if api_key is None else api_key,
+                site_url=site_url,
+                timeout=timeout,
+                browser_login=False,
+            )
+            resources.callback(self._release, client.close, logger, "Could not close the Amber client.")
+            try:
+                self.sandbox = client.create(
+                    size=size,
+                    name=name,
+                    template=template,
+                    # SDK 0.2.0 only accepts an explicit "public". Omit it for Amber's isolated default.
+                    network=None if network == "none" else network,
+                    ttl_seconds=ttl_seconds,
+                )
+            except BaseException:
+                # A connection failure can lose the reply after the site allocates a sandbox.
+                self._release(
+                    lambda: self._delete_named_sandbox(client, name), logger, "Could not check for an Amber sandbox."
+                )
+                raise
+            resources.callback(self._release, self.sandbox.delete, logger, "Could not delete the Amber sandbox.")
+            if network == "none" and self.sandbox.info.raw.get("network") != "none":
+                raise AgentError("Amber did not confirm network isolation. The sandbox was closed.", self.logger)
+            self.sandbox.exec_detached(["python3", "-c", _AMBER_KERNEL, self._directory])
+            self.run_code_raise_errors("")
+            self.installed_packages = self.install_packages(additional_imports)
+        except BaseException as error:
+            self.cleanup()
+            if isinstance(error, Exception) and not isinstance(error, AgentError):
+                raise RuntimeError(
+                    "Could not initialize AmberExecutor. Check your Amber login and sandbox settings."
+                ) from None
+            raise
+
+    @staticmethod
+    def _delete_named_sandbox(client, name):
+        for sandbox in client.list(name=name):
+            client.delete(sandbox.id)
+
+    @staticmethod
+    def _release(action, logger, message):
+        try:
+            action()
+        except Exception:
+            logger.log_error(message)
+
+    def _run_command(self, argv: list[str], stdin: str | None = None) -> bytes:
+        if not self._cleanup.alive:
+            raise AgentError("The Amber executor is closed.", self.logger)
+        try:
+            result = self.sandbox.exec(argv, stdin=stdin, timeout=self.timeout)
+        except Exception:
+            self.cleanup()
+            raise AgentError("Communication with the Amber sandbox failed.", self.logger) from None
+        if not result.ok:
+            self.cleanup()
+            raise AgentError(
+                "A command failed in the Amber sandbox. Check the Python template, network, and timeout.", self.logger
+            )
+        return result.stdout
+
+    def run_code_raise_errors(self, code: str) -> CodeOutput:
+        stdout = self._run_command(
+            ["python3", "-c", _AMBER_EXECUTE_CELL, f"{self._directory}/kernel.sock"], stdin=json.dumps(code)
+        )
+        try:
+            reply = json.loads(stdout)
+            logs = truncate_content(reply["logs"], DEFAULT_MAX_LEN_OUTPUT)
+        except (ValueError, TypeError, KeyError):
+            self.cleanup()
+            raise AgentError("The Amber Python worker returned an invalid response.", self.logger) from None
+        if "error" in reply:
+            raise AgentError(f"{logs}\nExecuting code yielded an error:\n{reply['error']}", self.logger)
+        if "final_answer" in reply:
+            return CodeOutput(self._deserialize_final_answer(reply["final_answer"], self.allow_pickle), logs, True)
+        return CodeOutput(reply["output"], logs, False)
+
+    def install_packages(self, additional_imports: list[str]) -> list[str]:
+        packages = [package for package in additional_imports if package != "*"]
+        if not packages or self.network == "none":
+            return []
+        self._run_command(
+            ["python3", "-m", "pip", "install", "--target", f"{self._directory}/packages", "--", *packages]
+        )
+        return packages
+
+    def cleanup(self):
+        """Delete the sandbox and close the Amber client."""
+        self._cleanup()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.cleanup()

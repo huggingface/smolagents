@@ -118,12 +118,36 @@ When working with AI agents that execute code, security is paramount. There are 
 
 ![Sandbox approaches comparison](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/smolagents/sandboxed_execution.png)
 
-1. **Running individual code snippets in a sandbox**: This approach (left side of diagram) only executes the agent-generated Python code snippets in a sandbox while keeping the rest of the agentic system in your local environment. It's simpler to set up using `executor_type="blaxel"`, `executor_type="e2b"`, `executor_type="modal"`, or
+1. **Running individual code snippets in a sandbox**: This approach (left side of diagram) only executes the agent-generated Python code snippets in a sandbox while keeping the rest of the agentic system in your local environment. It's simpler to set up using `executor_type="amber"`, `executor_type="blaxel"`, `executor_type="e2b"`, `executor_type="modal"`, or
 `executor_type="docker"`, but it doesn't support multi-agents and still requires passing state data between your environment and the sandbox.
 
 2. **Running the entire agentic system in a sandbox**: This approach (right side of diagram) runs the entire agentic system, including the agent, model, and tools, within a sandbox environment. This provides better isolation but requires more manual setup and may require passing sensitive credentials (like API keys) to the sandbox environment.
 
 This guide describes how to set up and use both types of sandbox approaches for your agent applications.
+
+### Amber setup
+
+Install the Amber extra, then run `amber login` or set `AMBER_API_KEY` from your [Amber console](https://sandbox.agent.cloud/console).
+
+```bash
+pip install 'smolagents[amber]'
+```
+
+```python
+from smolagents import CodeAgent, InferenceClientModel
+
+with CodeAgent(
+    model=InferenceClientModel(),
+    tools=[],
+    executor_type="amber",
+    executor_kwargs={"network": "none"},
+) as agent:
+    agent.run("Compute the first ten square numbers.")
+```
+
+One sandbox keeps the agent's Python variables and imports across steps. The context manager deletes the sandbox on exit. Amber gives the sandbox a one-hour lease by default. Use `executor_kwargs` to choose a sandbox size, template, TTL, and command timeout.
+
+Amber uses public networking by default for package installation. With `network="none"`, use packages already available in the template. The Amber SDK does not provide per-host egress allowlists, so leave `allow_hosts` empty.
 
 ### Blaxel setup
 
