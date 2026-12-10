@@ -16,8 +16,10 @@ import os
 import tempfile
 import unittest
 import uuid
+from pathlib import Path
 
 import PIL.Image
+import pytest
 
 from smolagents.agent_types import AgentAudio, AgentImage, AgentText
 
@@ -142,6 +144,59 @@ class TestAgentImageSerializationFailure:
         assert os.path.exists(path)
         # Second call returns the cached path
         assert img.to_string() == path
+
+
+@pytest.mark.parametrize("kind", ["raw_image", "tensor_image", "audio"])
+@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt])
+def test_serialization_failure_cleans_up_and_can_retry(kind, failure, tmp_path, monkeypatch):
+    """After a mid-write failure, the temp dir must be removed, _path must stay
+    None, and a subsequent call must succeed normally.
+
+    Covers all three serialization branches (raw image, tensor image, audio)
+    and both ordinary exceptions and BaseException subclasses.
+
+    Co-authored with @JonnyFaeth (see PR #3425 discussion).
+    """
+    torch = pytest.importorskip("torch")
+
+    def _mkdtemp_in_tmp_path():
+        d = tmp_path / uuid.uuid4().hex
+        d.mkdir()
+        return str(d)
+
+    monkeypatch.setattr(tempfile, "mkdtemp", _mkdtemp_in_tmp_path)
+
+    if kind == "audio":
+        sf = pytest.importorskip("soundfile")
+        obj = AgentAudio(torch.zeros(16))
+        target, name = sf, "write"
+    elif kind == "tensor_image":
+        obj = AgentImage(torch.zeros((2, 2)))
+        target, name = PIL.Image.Image, "save"
+    else:
+        obj = AgentImage(PIL.Image.new("RGB", (2, 2)))
+        target, name = PIL.Image.Image, "save"
+
+    original = getattr(target, name)
+
+    def partial_write(*args, **kwargs):
+        path = args[0] if kind == "audio" else args[1]
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_bytes(b"partial")
+        raise failure("injected after partial write")
+
+    # Phase 1: failure must clean up temp dir and leave _path as None
+    monkeypatch.setattr(target, name, partial_write)
+    with pytest.raises(failure, match="injected"):
+        obj.to_string()
+    assert obj._path is None
+    assert list(tmp_path.iterdir()) == [], "temp directory was not cleaned up"
+
+    # Phase 2: recovery — same object must serialize successfully
+    monkeypatch.setattr(target, name, original)
+    path = obj.to_string()
+    assert Path(path).is_file()
+    assert obj.to_string() == path  # cached on second call
 
 
 class AgentTextTests(unittest.TestCase):
