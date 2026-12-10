@@ -1,5 +1,7 @@
 import importlib
 import io
+import json
+import os
 from textwrap import dedent
 from unittest.mock import MagicMock, patch
 
@@ -17,6 +19,7 @@ from smolagents.remote_executors import (
     E2BExecutor,
     ModalExecutor,
     RemotePythonExecutor,
+    TuistExecutor,
 )
 from smolagents.serialization import SerializationError
 from smolagents.utils import AgentError
@@ -615,3 +618,155 @@ class TestBlaxelExecutorUnit:
         assert mock_delete_sandbox.sync.called
         # Verify sandbox reference was cleaned up
         assert not hasattr(executor, "sandbox")
+
+
+def _tuist_response(status_code=200, payload=None, lines=None):
+    response = MagicMock()
+    response.status_code = status_code
+    response.ok = status_code < 400
+    response.json.return_value = payload or {}
+    response.text = json.dumps(payload or {})
+    response.headers = {}
+    response.iter_lines.return_value = [json.dumps(line).encode() for line in lines or []]
+    return response
+
+
+def _tuist_command(stdout="", exit_code=0, complete=True):
+    return {
+        "id": "command-id",
+        "status": "exited" if complete else "running",
+        "exit_code": exit_code if complete else None,
+        "stdout": stdout,
+        "stderr": "",
+        "stdout_offset": len(stdout),
+        "stderr_offset": 0,
+        "complete": complete,
+    }
+
+
+class TestTuistExecutorUnit:
+    @pytest.fixture
+    def session(self):
+        with patch("requests.Session") as session_class:
+            session = session_class.return_value
+            session.headers = {}
+            session.post.return_value = _tuist_response(201, {"id": "sandbox-id"})
+            session.delete.return_value = _tuist_response(204)
+            session.request.return_value = _tuist_response(202, _tuist_command())
+            yield session
+
+    def _executor(self, **kwargs):
+        return TuistExecutor(additional_imports=[], logger=MagicMock(), token="token", account_handle="acme", **kwargs)
+
+    def test_requires_credentials(self, monkeypatch):
+        monkeypatch.delenv("TUIST_TOKEN", raising=False)
+        monkeypatch.delenv("TUIST_ACCOUNT_HANDLE", raising=False)
+        with pytest.raises(ValueError, match="TUIST_TOKEN"):
+            TuistExecutor(additional_imports=[], logger=MagicMock())
+
+    def test_creates_sandbox_and_starts_kernel(self, session):
+        executor = self._executor(
+            platform="darwin", url="https://tuist.example/", create_kwargs={"lifetime_seconds": 600}
+        )
+
+        assert executor.sandbox_id == "sandbox-id"
+        assert session.headers["Authorization"] == "Bearer token"
+        url = session.post.call_args.args[0]
+        assert url == "https://tuist.example/api/accounts/acme/sandboxes"
+        assert session.post.call_args.kwargs["json"] == {"platform": "darwin", "lifetime_seconds": 600}
+        kernel_start = session.request.call_args_list[1]
+        assert kernel_start.args[1] == f"{url}/sandbox-id/commands"
+        assert "SMOLAGENTS_KERNEL" in kernel_start.kwargs["json"]["env"]
+
+    def test_retries_create_while_fleet_is_busy(self, session):
+        busy = _tuist_response(503, {"code": "fleet_busy"})
+        busy.headers = {"retry-after": "0"}
+        session.post.side_effect = [busy, _tuist_response(201, {"id": "sandbox-id"})]
+
+        with patch("time.sleep"):
+            executor = self._executor()
+
+        assert executor.sandbox_id == "sandbox-id"
+        assert session.post.call_count == 2
+
+    def test_run_code_returns_output_and_final_answer(self, session):
+        executor = self._executor()
+        session.request.return_value = _tuist_response(
+            202, _tuist_command(json.dumps({"logs": "hi\n", "output": "3", "error": None}))
+        )
+        code_output = executor.run_code_raise_errors("print('hi'); 1 + 2")
+        assert (code_output.output, code_output.logs, code_output.is_final_answer) == ("3", "hi\n", False)
+        sent = session.request.call_args.kwargs["json"]
+        assert sent["env"]["SMOLAGENTS_CODE"] == "print('hi'); 1 + 2"
+
+        final = {"name": "FinalAnswerException", "value": 'safe:{"k": [1, 2]}', "traceback": ""}
+        session.request.return_value = _tuist_response(
+            202, _tuist_command(json.dumps({"logs": "", "output": None, "error": final}))
+        )
+        code_output = executor.run_code_raise_errors("final_answer({'k': [1, 2]})")
+        assert code_output.is_final_answer is True
+        assert code_output.output == {"k": [1, 2]}
+
+    def test_run_code_raises_agent_error(self, session):
+        executor = self._executor()
+        error = {"name": "ZeroDivisionError", "value": "division by zero", "traceback": "Traceback ..."}
+        session.request.return_value = _tuist_response(
+            202, _tuist_command(json.dumps({"logs": "", "output": None, "error": error}))
+        )
+        with pytest.raises(AgentError, match="ZeroDivisionError"):
+            executor.run_code_raise_errors("1 / 0")
+
+    def test_long_command_streams_logs(self, session):
+        executor = self._executor()
+        answer = json.dumps({"logs": "", "output": "'done'", "error": None})
+        session.request.side_effect = [
+            _tuist_response(202, _tuist_command(answer[:10], complete=False)),
+            _tuist_response(
+                200,
+                lines=[
+                    {"type": "stdout", "data": answer[10:], "offset": len(answer)},
+                    {"type": "exit", "status": "exited", "exit_code": 0},
+                ],
+            ),
+        ]
+        assert executor.run_code_raise_errors("slow()").output == "'done'"
+        logs_call = session.request.call_args_list[-1]
+        assert logs_call.kwargs["params"] == {"stdout_offset": 10, "stderr_offset": 0}
+
+    def test_large_code_goes_through_a_file(self, session):
+        executor = self._executor()
+        session.request.side_effect = [
+            _tuist_response(200),
+            _tuist_response(202, _tuist_command(json.dumps({"logs": "", "output": None, "error": None}))),
+        ]
+        executor.run_code_raise_errors("x = '" + "a" * 100_000 + "'")
+        upload, command = session.request.call_args_list[-2:]
+        assert upload.args[0] == "PUT"
+        assert upload.kwargs["params"]["path"] == command.kwargs["json"]["env"]["SMOLAGENTS_CODE_FILE"]
+        assert "SMOLAGENTS_CODE" not in command.kwargs["json"]["env"]
+
+    def test_install_skips_standard_library_modules(self, session):
+        executor = self._executor()
+        executor.install_packages(["subprocess", "numpy", "os.path"])
+        script = session.request.call_args.kwargs["json"]["args"][1]
+        assert script.endswith("pip install --disable-pip-version-check -q numpy")
+
+    def test_cleanup_deletes_sandbox_once(self, session):
+        executor = self._executor()
+        executor.cleanup()
+        executor.cleanup()
+        session.delete.assert_called_once()
+        assert session.delete.call_args.args[0].endswith("/sandboxes/sandbox-id")
+
+
+@require_run_all
+class TestTuistExecutorIntegration(CommonDockerExecutorIntegration):
+    @pytest.fixture
+    def custom_executor(self):
+        executor = TuistExecutor(
+            additional_imports=["pillow", "numpy"],
+            logger=AgentLogger(LogLevel.INFO, Console(force_terminal=False, file=io.StringIO())),
+            platform=os.getenv("TUIST_PLATFORM", "linux"),
+        )
+        yield executor
+        executor.delete()

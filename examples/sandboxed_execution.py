@@ -18,6 +18,11 @@ with CodeAgent(tools=[WebSearchTool()], model=model, executor_type="e2b") as age
     output = agent.run("How many seconds would it take for a leopard at full speed to run through Pont des Arts?")
 print("E2B executor result:", output)
 
+# Tuist executor example (set TUIST_TOKEN and TUIST_ACCOUNT_HANDLE)
+with CodeAgent(tools=[WebSearchTool()], model=model, executor_type="tuist") as agent:
+    output = agent.run("How many seconds would it take for a leopard at full speed to run through Pont des Arts?")
+print("Tuist executor result:", output)
+
 # Modal executor example
 with CodeAgent(tools=[WebSearchTool()], model=model, executor_type="modal") as agent:
     output = agent.run("How many seconds would it take for a leopard at full speed to run through Pont des Arts?")

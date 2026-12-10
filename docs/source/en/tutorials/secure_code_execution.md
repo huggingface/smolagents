@@ -118,7 +118,7 @@ When working with AI agents that execute code, security is paramount. There are 
 
 ![Sandbox approaches comparison](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/smolagents/sandboxed_execution.png)
 
-1. **Running individual code snippets in a sandbox**: This approach (left side of diagram) only executes the agent-generated Python code snippets in a sandbox while keeping the rest of the agentic system in your local environment. It's simpler to set up using `executor_type="blaxel"`, `executor_type="e2b"`, `executor_type="modal"`, or
+1. **Running individual code snippets in a sandbox**: This approach (left side of diagram) only executes the agent-generated Python code snippets in a sandbox while keeping the rest of the agentic system in your local environment. It's simpler to set up using `executor_type="blaxel"`, `executor_type="e2b"`, `executor_type="modal"`, `executor_type="tuist"`, or
 `executor_type="docker"`, but it doesn't support multi-agents and still requires passing state data between your environment and the sandbox.
 
 2. **Running the entire agentic system in a sandbox**: This approach (right side of diagram) runs the entire agentic system, including the agent, model, and tools, within a sandbox environment. This provides better isolation but requires more manual setup and may require passing sensitive credentials (like API keys) to the sandbox environment.
@@ -157,6 +157,48 @@ Blaxel provides fast-launching virtual machines that start from hibernation in u
 
 > [!TIP]
 > For even stronger security isolation, you can host your entire agent remotely on Blaxel. This provides complete sandboxing of the agent, model, and tools. See the [Blaxel agent hosting documentation](https://docs.blaxel.ai/Agents/Develop-an-agent-py) for details.
+
+### Tuist setup
+
+#### Installation
+
+1. Create a [Tuist](https://tuist.dev) account with sandboxes enabled.
+2. Create an account token with the `account:sandboxes:write` scope, and set it with your account's handle:
+```bash
+tuist account tokens create my-account --scopes account:sandboxes:write --name smolagents
+export TUIST_TOKEN=...
+export TUIST_ACCOUNT_HANDLE=my-account
+```
+
+The Tuist executor needs no extra packages beyond `smolagents`.
+
+#### Running your agent with Tuist: quick start
+
+Add `executor_type="tuist"` to the agent initialization:
+
+```py
+from smolagents import InferenceClientModel, CodeAgent
+
+with CodeAgent(model=InferenceClientModel(), tools=[], executor_type="tuist") as agent:
+    agent.run("Can you give me the 100th Fibonacci number?")
+```
+
+Tuist sandboxes run Linux by default. Pass `executor_kwargs={"platform": "darwin"}` to run the code on macOS with Xcode, for example to let the agent build and test Swift code:
+
+```py
+with CodeAgent(
+    model=InferenceClientModel(),
+    tools=[],
+    executor_type="tuist",
+    executor_kwargs={"platform": "darwin", "create_kwargs": {"lifetime_seconds": 3600}},
+) as agent:
+    agent.run("Which Swift version is installed?")
+```
+
+> [!TIP]
+> Using the agent as a context manager deletes the Tuist sandbox as soon as the agent completes its task. Alternatively, call the agent's `cleanup()` method.
+
+The executor keeps one Python process running in the sandbox, so variables and imports persist between steps. The model is called from your local environment, and only the generated code and its output travel to and from the sandbox.
 
 ### E2B setup
 
@@ -434,7 +476,7 @@ finally:
 
 ### Best practices for sandboxes
 
-These key practices apply to Blaxel, E2B, and Docker sandboxes:
+These key practices apply to Blaxel, E2B, Tuist, and Docker sandboxes:
 
 - Resource management
   - Set memory and CPU limits
@@ -460,7 +502,7 @@ As illustrated in the diagram earlier, both sandboxing approaches have different
 
 ### Approach 1: Running just the code snippets in a sandbox
 - **Pros**: 
-  - Easier to set up with a simple parameter (`executor_type="blaxel"`, `executor_type="e2b"`, or `executor_type="docker"`)
+  - Easier to set up with a simple parameter (`executor_type="blaxel"`, `executor_type="e2b"`, `executor_type="tuist"`, or `executor_type="docker"`)
   - No need to transfer API keys to the sandbox
   - Better protection for your local environment
   - Fast execution with Blaxel's hibernation technology (<25ms startup)
