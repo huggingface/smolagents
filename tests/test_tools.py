@@ -12,7 +12,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import gc
 import inspect
+import linecache
 import os
 import warnings
 from textwrap import dedent
@@ -633,6 +635,21 @@ class TestTool:
         tool = Tool.from_code(tool_code)
         with pytest.raises(ValueError, match="Complex attributes should be defined in __init__.*prefix"):
             tool.to_dict()
+
+    def test_tool_from_code_releases_source_after_collection(self, boolean_default_tool_function):
+        tool_dict = boolean_default_tool_function.to_dict()
+        first = Tool.from_dict(tool_dict)
+        second = Tool.from_dict(tool_dict)
+        method = first.forward
+        filename = method.__code__.co_filename
+
+        del first
+        gc.collect()
+        assert inspect.getsource(method)
+        del method
+        gc.collect()
+        assert filename not in linecache.cache
+        assert second.to_dict() == tool_dict
 
     def test_tool_from_code_duplicate_class_name_matches_executed_definition(self):
         """Test that conditional duplicate class definitions attach the executed class source."""

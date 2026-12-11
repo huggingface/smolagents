@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import inspect
 import json
 import linecache
@@ -28,6 +27,7 @@ import tempfile
 import textwrap
 import types
 import warnings
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -574,9 +574,11 @@ class Tool(BaseTool):
     def from_code(cls, tool_code: str, **kwargs):
         module = types.ModuleType("dynamic_tool")
 
-        # Register the code in linecache, so that `inspect` can retrieve the source of the tool's methods
-        filename = f"<dynamic_tool_{hashlib.sha256(tool_code.encode()).hexdigest()}>"
+        # Methods keep their globals alive, not the module that owns them.
+        module.__dict__["__dynamic_tool_module__"] = module
+        filename = f"<dynamic_tool_{id(module)}>"
         linecache.cache[filename] = (len(tool_code), None, tool_code.splitlines(keepends=True), filename)
+        weakref.finalize(module, linecache.cache.pop, filename, None)
         exec(compile(tool_code, filename, "exec"), module.__dict__)
 
         # Find the Tool subclass
