@@ -2234,6 +2234,20 @@ print("Ok, calculation done!")""")
         answer = agent.run("Fake task.")
         assert answer == "2CUSTOM"
 
+    def test_amber_executor_dispatch_and_context_cleanup(self):
+        options = {"network": "none", "ttl_seconds": 300, "api_key": "test-key"}
+        with patch("smolagents.agents.AmberExecutor") as executor:
+            with CodeAgent(
+                tools=[],
+                model=MagicMock(),
+                executor_type="amber",
+                executor_kwargs=options,
+            ) as agent:
+                assert agent.python_executor is executor.return_value
+                executor.assert_called_once_with([], agent.logger, **options)
+                assert agent.to_dict()["executor_kwargs"] == {"network": "none", "ttl_seconds": 300}
+            executor.return_value.cleanup.assert_called_once()
+
     def test_local_python_executor_with_custom_functions(self):
         model = MagicMock()
         model.generate.return_value = ChatMessage(
