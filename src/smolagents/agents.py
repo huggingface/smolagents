@@ -638,6 +638,32 @@ You have been provided with these additional arguments, that you can access dire
         self.memory.steps.append(final_memory_step)
         return final_answer.content
 
+    def _generate_planning_response(
+        self, input_messages: list[ChatMessage]
+    ) -> Generator[ChatMessageStreamDelta, None, tuple[str | None, TokenUsage | None]]:
+        if self.stream_outputs and hasattr(self.model, "generate_stream"):
+            content = ""
+            input_tokens, output_tokens = 0, 0
+            has_token_usage = False
+            output_stream = self.model.generate_stream(input_messages, stop_sequences=["<end_plan>"])  # type: ignore
+            with Live("", console=self.logger.console, vertical_overflow="visible") as live:
+                for event in output_stream:
+                    if event.content is not None:
+                        content += event.content
+                        live.update(Markdown(content))
+                    if event.token_usage:
+                        has_token_usage = True
+                        input_tokens = event.token_usage.input_tokens
+                        output_tokens += event.token_usage.output_tokens
+                    yield event
+            token_usage = (
+                TokenUsage(input_tokens=input_tokens, output_tokens=output_tokens) if has_token_usage else None
+            )
+            return content, token_usage
+
+        plan_message = self.model.generate(input_messages, stop_sequences=["<end_plan>"])
+        return plan_message.content, plan_message.token_usage
+
     def _generate_planning_step(
         self, task, is_first_step: bool, step: int
     ) -> Generator[ChatMessageStreamDelta | PlanningStep]:
@@ -657,26 +683,7 @@ You have been provided with these additional arguments, that you can access dire
                     ],
                 )
             ]
-            if self.stream_outputs and hasattr(self.model, "generate_stream"):
-                plan_message_content = ""
-                output_stream = self.model.generate_stream(input_messages, stop_sequences=["<end_plan>"])  # type: ignore
-                input_tokens, output_tokens = 0, 0
-                with Live("", console=self.logger.console, vertical_overflow="visible") as live:
-                    for event in output_stream:
-                        if event.content is not None:
-                            plan_message_content += event.content
-                            live.update(Markdown(plan_message_content))
-                            if event.token_usage:
-                                input_tokens = event.token_usage.input_tokens
-                                output_tokens += event.token_usage.output_tokens
-                        yield event
-            else:
-                plan_message = self.model.generate(input_messages, stop_sequences=["<end_plan>"])
-                plan_message_content = plan_message.content
-                input_tokens, output_tokens = 0, 0
-                if plan_message.token_usage:
-                    input_tokens = plan_message.token_usage.input_tokens
-                    output_tokens = plan_message.token_usage.output_tokens
+            plan_message_content, token_usage = yield from self._generate_planning_response(input_messages)
             plan = textwrap.dedent(
                 f"""Here are the facts I know and the plan of action that I will follow to solve the task:\n```\n{plan_message_content}\n```"""
             )
@@ -713,28 +720,7 @@ You have been provided with these additional arguments, that you can access dire
                 ],
             )
             input_messages = [plan_update_pre] + memory_messages + [plan_update_post]
-            if self.stream_outputs and hasattr(self.model, "generate_stream"):
-                plan_message_content = ""
-                input_tokens, output_tokens = 0, 0
-                with Live("", console=self.logger.console, vertical_overflow="visible") as live:
-                    for event in self.model.generate_stream(
-                        input_messages,
-                        stop_sequences=["<end_plan>"],
-                    ):  # type: ignore
-                        if event.content is not None:
-                            plan_message_content += event.content
-                            live.update(Markdown(plan_message_content))
-                            if event.token_usage:
-                                input_tokens = event.token_usage.input_tokens
-                                output_tokens += event.token_usage.output_tokens
-                        yield event
-            else:
-                plan_message = self.model.generate(input_messages, stop_sequences=["<end_plan>"])
-                plan_message_content = plan_message.content
-                input_tokens, output_tokens = 0, 0
-                if plan_message.token_usage:
-                    input_tokens = plan_message.token_usage.input_tokens
-                    output_tokens = plan_message.token_usage.output_tokens
+            plan_message_content, token_usage = yield from self._generate_planning_response(input_messages)
             plan = textwrap.dedent(
                 f"""I still need to solve the task I was given:\n```\n{self.task}\n```\n\nHere are the facts I know and my new/updated plan of action to solve the task:\n```\n{plan_message_content}\n```"""
             )
@@ -744,7 +730,7 @@ You have been provided with these additional arguments, that you can access dire
             model_input_messages=input_messages,
             plan=plan,
             model_output_message=ChatMessage(role=MessageRole.ASSISTANT, content=plan_message_content),
-            token_usage=TokenUsage(input_tokens=input_tokens, output_tokens=output_tokens),
+            token_usage=token_usage,
             timing=Timing(start_time=start_time, end_time=time.time()),
         )
 
