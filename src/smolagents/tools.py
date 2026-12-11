@@ -333,7 +333,7 @@ class Tool(BaseTool):
 
             # Add return_direct if it is set
             if getattr(self, "return_direct", False):
-                tool_code += "\n                return_direct = True"
+                tool_code += "\n    return_direct = True"
             import re
 
             def add_self_argument(source_code: str) -> str:

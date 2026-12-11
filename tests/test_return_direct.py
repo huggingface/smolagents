@@ -244,3 +244,32 @@ class TestReturnDirectExecutor:
         )
         assert output == "hello"
         assert is_final_answer is False
+
+
+class TestReturnDirectSerialization:
+    @pytest.mark.parametrize("direct", [False, True])
+    def test_decorated_return_direct_serialization_roundtrip(self, direct):
+        """@tool(return_direct=...) survives to_dict() -> from_dict() round-trip without IndentationError."""
+
+        @tool(return_direct=direct)
+        def echo(value: str) -> str:
+            """Echo a value.
+
+            Args:
+                value: The value to echo.
+            """
+            return value
+
+        serialized = echo.to_dict()
+        compile(serialized["code"], "saved_tool.py", "exec")
+        restored = Tool.from_dict(serialized)
+        assert restored.return_direct is direct
+        assert restored("payload") == "payload"
+
+    def test_subclass_return_direct_serialization_roundtrip(self):
+        """A Tool subclass with return_direct=True preserves the flag across to_dict() -> from_dict()."""
+        serialized = ReturnDirectTool().to_dict()
+        compile(serialized["code"], "saved_tool.py", "exec")
+        restored = Tool.from_dict(serialized)
+        assert restored.return_direct is True
+        assert restored("payload") == "payload"
