@@ -60,6 +60,7 @@ from smolagents.memory import (
 )
 from smolagents.models import (
     ChatMessage,
+    ChatMessageStreamDelta,
     ChatMessageToolCall,
     ChatMessageToolCallFunction,
     InferenceClientModel,
@@ -940,6 +941,54 @@ class TestRunResult:
         assert result.token_usage is None
         assert isinstance(result.steps, list)
         assert result.timing.duration > 0
+
+    @pytest.mark.parametrize("streaming", [False, True])
+    @pytest.mark.parametrize("is_first_step", [False, True])
+    def test_planning_step_missing_token_usage_stays_none(self, streaming, is_first_step):
+        class NoUsagePlanModel(Model):
+            def generate(self, messages, **kwargs):
+                return ChatMessage(role=MessageRole.ASSISTANT, content="Plan.", token_usage=None)
+
+            def generate_stream(self, messages, **kwargs):
+                yield ChatMessageStreamDelta(content="Plan.", token_usage=None)
+
+        agent = ToolCallingAgent(tools=[], model=NoUsagePlanModel(), stream_outputs=streaming, verbosity_level=0)
+        agent.task = "Fake task"
+        plan_step = list(agent._generate_planning_step(agent.task, is_first_step=is_first_step, step=1))[-1]
+        assert isinstance(plan_step, PlanningStep)
+        assert plan_step.token_usage is None
+
+    def test_planning_step_streaming_preserves_usage_only_delta_and_explicit_zero(self):
+        class UsageDeltaPlanModel(Model):
+            def __init__(self, usage):
+                super().__init__()
+                self.usage = usage
+
+            def generate_stream(self, messages, **kwargs):
+                yield ChatMessageStreamDelta(content="Plan.", token_usage=None)
+                yield ChatMessageStreamDelta(content=None, token_usage=self.usage)
+
+        agent = ToolCallingAgent(
+            tools=[],
+            model=UsageDeltaPlanModel(TokenUsage(input_tokens=4, output_tokens=6)),
+            stream_outputs=True,
+            verbosity_level=0,
+        )
+        agent.task = "Fake task"
+        plan_step = list(agent._generate_planning_step(agent.task, is_first_step=True, step=1))[-1]
+        assert isinstance(plan_step, PlanningStep)
+        assert plan_step.token_usage == TokenUsage(input_tokens=4, output_tokens=6)
+
+        zero_agent = ToolCallingAgent(
+            tools=[],
+            model=UsageDeltaPlanModel(TokenUsage(input_tokens=0, output_tokens=0)),
+            stream_outputs=True,
+            verbosity_level=0,
+        )
+        zero_agent.task = "Fake task"
+        zero_step = list(zero_agent._generate_planning_step(zero_agent.task, is_first_step=True, step=1))[-1]
+        assert isinstance(zero_step, PlanningStep)
+        assert zero_step.token_usage == TokenUsage(input_tokens=0, output_tokens=0)
 
     @pytest.mark.parametrize(
         "init_return_full_result,run_return_full_result,expect_runresult",
