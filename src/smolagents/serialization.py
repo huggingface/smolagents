@@ -101,6 +101,11 @@ class SafeSerializer:
         # Fast path: dict (common, check string keys)
         if obj_type is dict:
             if all(type(k) is str for k in obj):
+                if "__type__" in obj:
+                    return {
+                        "__type__": "escaped_dict",
+                        "data": {k: SafeSerializer.to_json_safe(v) for k, v in obj.items()},
+                    }
                 return {k: SafeSerializer.to_json_safe(v) for k, v in obj.items()}
             return {
                 "__type__": "dict_with_complex_keys",
@@ -204,6 +209,8 @@ class SafeSerializer:
                     return frozenset(SafeSerializer.from_json_safe(item) for item in obj["data"])
                 elif obj_type == "dict_with_complex_keys":
                     return {SafeSerializer.from_json_safe(k): SafeSerializer.from_json_safe(v) for k, v in obj["data"]}
+                elif obj_type == "escaped_dict":
+                    return {k: SafeSerializer.from_json_safe(v) for k, v in obj["data"].items()}
                 elif obj_type == "datetime":
                     from datetime import datetime
 
