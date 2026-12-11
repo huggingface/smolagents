@@ -43,7 +43,7 @@ leopard_prompt = "How many seconds would it take for a leopard at full speed to 
 
 
 def parse_arguments():
-    parser = argparse.ArgumentParser(description="Run a CodeAgent with all specified parameters")
+    parser = argparse.ArgumentParser(prog="smolagent", description="Run a CodeAgent with all specified parameters")
     parser.add_argument(
         "prompt",
         type=str,
