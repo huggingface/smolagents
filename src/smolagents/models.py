@@ -1195,6 +1195,26 @@ class TransformersModel(Model):
         self._last_output_token_count = count_generated_tokens
 
 
+def _validate_response_choices(response: Any) -> None:
+    """Raise a useful error when a provider returns an error payload or no choices."""
+    error = getattr(response, "error", None)
+    if isinstance(error, dict):
+        message = error.get("message")
+        code = error.get("code")
+    else:
+        message = getattr(error, "message", None)
+        code = getattr(error, "code", None)
+    if isinstance(message, str) and message:
+        detail = f"{message} (code {code})" if code is not None else message
+        raise RuntimeError(detail)
+    if isinstance(error, dict) and error:
+        raise RuntimeError(f"Provider returned error: {error}")
+
+    if not getattr(response, "choices", None):
+        details = response.model_dump() if hasattr(response, "model_dump") else response
+        raise RuntimeError(f"Unexpected API response: response contained no choices. Response details: {details}")
+
+
 class ApiModel(Model):
     """
     Base class for API-based language models.
@@ -1659,6 +1679,7 @@ class InferenceClientModel(ApiModel):
         )
         self._apply_rate_limit()
         response = self.retryer(self.client.chat_completion, **completion_kwargs)
+        _validate_response_choices(response)
         content = response.choices[0].message.content
         if stop_sequences is not None and not self.supports_stop_parameter:
             content = remove_content_after_stop_sequences(content, stop_sequences)
@@ -1868,6 +1889,7 @@ class OpenAIModel(ApiModel):
         )
         self._apply_rate_limit()
         response = self.retryer(self.client.chat.completions.create, **completion_kwargs)
+        _validate_response_choices(response)
         content = response.choices[0].message.content
         if stop_sequences is not None and not self.supports_stop_parameter:
             content = remove_content_after_stop_sequences(content, stop_sequences)

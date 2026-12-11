@@ -910,6 +910,37 @@ class TestApiModelStreamTokenUsage:
         assert planning_step.token_usage == TokenUsage(input_tokens=100, output_tokens=3)
 
 
+class TestProviderResponseErrors:
+    @pytest.mark.parametrize("model_class", [OpenAIModel, InferenceClientModel])
+    def test_error_payload_includes_provider_message(self, model_class):
+        model = model_class(model_id="test-model", api_key="test-key")
+        model.client = MagicMock()
+        response = SimpleNamespace(
+            error={"message": "Provider returned error: upstream overloaded", "code": 502}, choices=None
+        )
+        if model_class is InferenceClientModel:
+            model.client.chat_completion.return_value = response
+        else:
+            model.client.chat.completions.create.return_value = response
+
+        with pytest.raises(RuntimeError, match=r"Provider returned error: upstream overloaded \(code 502\)"):
+            model.generate([ChatMessage(role=MessageRole.USER, content="Hi")])
+
+    @pytest.mark.parametrize("model_class", [OpenAIModel, InferenceClientModel])
+    @pytest.mark.parametrize("choices", [None, []])
+    def test_empty_choices_raise_clear_error(self, model_class, choices):
+        model = model_class(model_id="test-model", api_key="test-key")
+        model.client = MagicMock()
+        response = SimpleNamespace(choices=choices)
+        if model_class is InferenceClientModel:
+            model.client.chat_completion.return_value = response
+        else:
+            model.client.chat.completions.create.return_value = response
+
+        with pytest.raises(RuntimeError, match="response contained no choices"):
+            model.generate([ChatMessage(role=MessageRole.USER, content="Hi")])
+
+
 class TestLlamaCppModel:
     @pytest.mark.parametrize("openai_api_key", [None, "personal-openai-key"])
     def test_default_client_does_not_use_openai_environment_credentials(self, monkeypatch, openai_api_key):
