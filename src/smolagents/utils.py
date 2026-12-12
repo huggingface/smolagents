@@ -312,10 +312,14 @@ def instance_to_source(instance, base_cls=None):
         if isinstance(value, str):
             # multiline value
             if "\n" in value:
-                escaped_value = value.replace('"""', r"\"\"\"")  # Escape triple quotes
+                # Escape backslashes first (otherwise \n / \t in paths would be
+                # interpreted as control characters), then triple quotes.
+                escaped_value = value.replace("\\", "\\\\").replace('"""', r"\"\"\"")
                 class_lines.append(f'    {name} = """{escaped_value}"""')
             else:
-                class_lines.append(f"    {name} = {json.dumps(value)}")
+                # ensure_ascii=False keeps non-ASCII characters (e.g. emoji) as
+                # themselves; json.dumps' surrogate pairs become invalid strings.
+                class_lines.append(f"    {name} = {json.dumps(value, ensure_ascii=False)}")
         else:
             class_lines.append(f"    {name} = {repr(value)}")
 
