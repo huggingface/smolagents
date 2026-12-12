@@ -463,6 +463,52 @@ class TestAgent:
         output = agent.run("Caption this image.", images=[image])
         assert output == "The image is a cat."
 
+    def test_toolcalling_agent_multistep_does_not_duplicate_task_images(self, shared_datadir):
+        import PIL.Image
+
+        image = PIL.Image.open(shared_datadir / "000000039769.png")
+
+        @tool
+        def fake_image_understanding_tool(prompt: str, image: PIL.Image.Image) -> str:
+            """Tool that creates a caption for an image.
+
+            Args:
+                prompt: The prompt
+                image: The image
+            """
+            return "The image is a cat."
+
+        class RecordingModelVL(FakeToolCallModelVL):
+            def __init__(self):
+                super().__init__()
+                self.recorded_image_items = []
+
+            def generate(self, messages, tools_to_call_from=None, stop_sequences=None):
+                self.recorded_image_items.append(
+                    [
+                        item
+                        for msg in messages
+                        if isinstance(msg.content, list)
+                        for item in msg.content
+                        if isinstance(item, dict) and item.get("type") == "image"
+                    ]
+                )
+                return super().generate(messages, tools_to_call_from=tools_to_call_from, stop_sequences=stop_sequences)
+
+        model = RecordingModelVL()
+        agent = ToolCallingAgent(tools=[fake_image_understanding_tool], model=model)
+        output = agent.run("Caption this image.", images=[image])
+        assert output == "The image is a cat."
+
+        task_steps = [step for step in agent.memory.steps if isinstance(step, TaskStep)]
+        action_steps = [step for step in agent.memory.steps if isinstance(step, ActionStep)]
+        assert len(task_steps) == 1
+        assert task_steps[0].task_images == [image]
+        assert len(action_steps) == 2
+        assert all(step.observations_images is None for step in action_steps)
+        assert len(model.recorded_image_items) == 2
+        assert all(items == [{"type": "image", "image": image}] for items in model.recorded_image_items)
+
     def test_fake_code_agent(self):
         agent = CodeAgent(tools=[PythonInterpreterTool()], model=FakeCodeModel(), verbosity_level=10)
         output = agent.run("What is 2 multiplied by 3.6452?")
