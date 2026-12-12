@@ -1384,7 +1384,9 @@ class ToolCallingAgent(MultiStepAgent):
         # Helper function to process a single tool call
         def process_single_tool_call(tool_call: ToolCall) -> ToolOutput:
             tool_name = tool_call.name
-            tool_arguments = tool_call.arguments or {}
+            # A single-input tool may legitimately be called with a falsy scalar
+            # (False, 0, "") — only replace missing arguments with an empty dict.
+            tool_arguments = tool_call.arguments if tool_call.arguments is not None else {}
             self.logger.log(
                 Panel(Text(f"Calling tool: '{tool_name}' with arguments: {tool_arguments}")),
                 level=LogLevel.INFO,
