@@ -2608,6 +2608,21 @@ class TestLocalPythonExecutorSecurity:
                 )
             )
 
+    @pytest.mark.parametrize("authorized_import", ["subprocess", "os.path", "*"])
+    def test_warns_when_dangerous_module_is_authorized(self, authorized_import, caplog):
+        with caplog.at_level("WARNING", logger="smolagents.local_python_executor"):
+            LocalPythonExecutor([authorized_import])
+        assert any(
+            "dangerous modules" in record.getMessage() and authorized_import in record.getMessage()
+            for record in caplog.records
+        )
+
+    def test_no_warning_for_safe_authorized_imports(self, caplog):
+        with caplog.at_level("WARNING", logger="smolagents.local_python_executor"):
+            LocalPythonExecutor(["numpy", "pandas"])
+            LocalPythonExecutor([])
+        assert not any("dangerous modules" in record.getMessage() for record in caplog.records)
+
     @pytest.mark.parametrize("dangerous_module", DANGEROUS_MODULES)
     def test_vulnerability_via_sys_for_all_dangerous_modules(self, dangerous_module):
         import sys
