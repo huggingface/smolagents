@@ -2626,3 +2626,89 @@ def test_tool_calling_agents_raises_agent_execution_error_when_tool_raises():
     agent = ToolCallingAgent(model=FakeToolCallModel(), tools=[_sample_tool])
     with pytest.raises(AgentExecutionError):
         agent.execute_tool_call(_sample_tool.name, "sample")
+
+
+def test_tool_calling_agent_keeps_rejected_tool_call_in_memory(monkeypatch):
+    monkeypatch.setattr("smolagents.tools.handle_agent_output_types", lambda x, *a, **kw: x)
+    monkeypatch.setattr("smolagents.agents.handle_agent_output_types", lambda x, *a, **kw: x)
+
+    @tool
+    def add_one(x: int) -> int:
+        """Add one to x.
+
+        Args:
+            x: Integer input.
+        """
+        return x + 1
+
+    class ScriptedModel(Model):
+        def __init__(self, calls):
+            super().__init__(model_id="scripted")
+            self.calls = calls
+            self.requests = []
+
+        def generate(self, messages, stop_sequences=None, response_format=None, tools_to_call_from=None, **kwargs):
+            self.requests.append(messages)
+            name, arguments = self.calls[len(self.requests) - 1]
+            call = ChatMessageToolCall(
+                id=f"call_{len(self.requests)}",
+                type="function",
+                function=ChatMessageToolCallFunction(name=name, arguments=arguments),
+            )
+            return ChatMessage(role=MessageRole.ASSISTANT, content="", tool_calls=[call])
+
+    model = ScriptedModel([("add_one", {"y": 1}), ("add_one", {"x": 1})])
+    agent = ToolCallingAgent(tools=[add_one], model=model, max_steps=2, verbosity_level=0)
+    agent.run("Add one to 1.")
+    step = agent.memory.steps[1]
+    assert step.tool_calls is not None
+    assert [tc.name for tc in step.tool_calls] == ["add_one"]
+    assert step.tool_calls[0].arguments == {"y": 1}
+    assert "Calling tools:" in str(model.requests[1][-2].content)
+
+
+def test_parallel_error_does_not_blame_successful_call(monkeypatch):
+    monkeypatch.setattr("smolagents.tools.handle_agent_output_types", lambda x, *a, **kw: x)
+    monkeypatch.setattr("smolagents.agents.handle_agent_output_types", lambda x, *a, **kw: x)
+
+    @tool
+    def add_one(x: int) -> int:
+        """Add one.
+
+        Args:
+            x: Input integer.
+        """
+        return x + 1
+
+    class ScriptedModel(Model):
+        def __init__(self):
+            super().__init__(model_id="scripted")
+            self.requests = []
+
+        def generate(self, messages, **kwargs):
+            self.requests.append(messages)
+            calls = (
+                [("a_success", "add_one", {"x": 1}), ("z_failure", "missing_tool", {})]
+                if len(self.requests) == 1
+                else [("final", "final_answer", {"answer": "done"})]
+            )
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="",
+                tool_calls=[
+                    ChatMessageToolCall(
+                        id=call_id,
+                        type="function",
+                        function=ChatMessageToolCallFunction(name=name, arguments=args),
+                    )
+                    for call_id, name, args in calls
+                ],
+            )
+
+    model = ScriptedModel()
+    agent = ToolCallingAgent(tools=[add_one], model=model, max_steps=2, verbosity_level=0)
+    agent.run("Run both tools.")
+    errors = [str(message.content) for message in model.requests[1] if "Error:" in str(message.content)]
+    assert len(errors) == 1
+    assert "Unknown tool missing_tool" in errors[0]
+    assert "Call id: a_success" not in errors[0]
