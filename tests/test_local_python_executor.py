@@ -2018,6 +2018,73 @@ class TestEvaluateCondition:
             _ = evaluate_condition(condition_ast, state, {}, {}, [])
         assert str(expected_exception) in str(exception_info.value)
 
+    def test_chained_comparison_skips_later_operand_for_falsy_result(self):
+        """A falsy intermediate result must skip the next comparator, as in CPython."""
+        events = []
+        comparisons = []
+
+        class FalseLike:
+            def __bool__(self):
+                events.append("bool")
+                return False
+
+        class Left:
+            def __lt__(self, other):
+                events.append("compare")
+                comparisons.append(FalseLike())
+                return comparisons[-1]
+
+        def later():
+            events.append("later")
+            return 5
+
+        condition_ast = ast.parse("left < 1 < later()", mode="eval").body
+        result = evaluate_condition(condition_ast, {"left": Left(), "later": later}, {}, {}, [])
+
+        assert result is comparisons[0]
+        # CPython truth-tests `left < 1` before evaluating `later()`, and never evaluates it.
+        assert events == ["compare", "bool"]
+
+    def test_chained_comparison_does_not_truth_test_final_result(self):
+        """The last comparison result is returned as-is, without a truth test."""
+        events = []
+
+        class FalseLike:
+            def __bool__(self):
+                events.append("bool")
+                return False
+
+        class Tail:
+            def __gt__(self, other):
+                events.append("compare")
+                return FalseLike()
+
+        condition_ast = ast.parse("1 < 2 < tail", mode="eval").body
+        result = evaluate_condition(condition_ast, {"tail": Tail()}, {}, {}, [])
+
+        assert isinstance(result, FalseLike)
+        assert events == ["compare"]
+
+    def test_chained_comparison_continues_after_truthy_object_result(self):
+        """A truthy non-bool intermediate result does not end the chain."""
+        events = []
+
+        class Truthy:
+            def __bool__(self):
+                events.append("bool")
+                return True
+
+        class Left:
+            def __lt__(self, other):
+                events.append("compare")
+                return Truthy()
+
+        condition_ast = ast.parse("left < 1 < 2", mode="eval").body
+        result = evaluate_condition(condition_ast, {"left": Left()}, {}, {}, [])
+
+        assert result is True
+        assert events == ["compare", "bool"]
+
 
 class TestEvaluateSubscript:
     @pytest.mark.parametrize(

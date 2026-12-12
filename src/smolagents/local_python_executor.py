@@ -1022,9 +1022,13 @@ def evaluate_condition(
         else:
             raise InterpreterError(f"Unsupported comparison operator: {op}")
 
-        if current_result is False:
-            return False
-        result = current_result if i == 0 else (result and current_result)
+        # Match CPython: a non-final comparison result is truth-tested and, when falsy,
+        # returned unchanged without evaluating the remaining comparators (the result may
+        # be a non-bool object from an overloaded comparison). The final result is returned
+        # as-is, without a truth test.
+        if i < len(condition.ops) - 1 and not current_result:
+            return current_result
+        result = current_result
         left = right
     return result
 
