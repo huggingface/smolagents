@@ -486,6 +486,25 @@ def test_parse_json_blob_with_invalid_json(raw_json):
         parse_json_blob(raw_json)
 
 
+def test_parse_json_blob_multiple_tool_calls_with_prefix_text():
+    raw = 'Thought: I will call two tools.\n{"name": "a"},\n{"name": "b"}'
+    with pytest.raises(ValueError, match="PROVIDE ONLY ONE TOOL CALL"):
+        parse_json_blob(raw)
+
+
+def test_parse_json_blob_error_snippet_uses_json_str_offset_and_clamps_start():
+    raw = "Thought: prefix text before json\n{bad: 1}"
+    with pytest.raises(ValueError) as exc_info:
+        parse_json_blob(raw)
+    assert "'{bad: '" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("raw", ["}}", "no opening brace }", "} {"])
+def test_parse_json_blob_missing_or_inverted_braces(raw):
+    with pytest.raises(ValueError, match="does not contain any JSON blob"):
+        parse_json_blob(raw)
+
+
 @pytest.mark.parametrize(
     "name,expected",
     [
