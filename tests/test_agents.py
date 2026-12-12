@@ -2442,6 +2442,11 @@ class TestMultiAgents:
         )  # For now tool init parameters are forgotten
         assert agent2.model.kwargs["temperature"] == pytest.approx(0.5)
 
+        # Test that re-loaded agents can be saved again.
+        resaved_path = tmp_path / "resaved"
+        agent2.save(resaved_path)
+        verify_structure(resaved_path, expected_structure)
+
     def test_multiagents(self):
         class FakeModelMultiagentsManagerAgent(Model):
             model_id = "fake_model"

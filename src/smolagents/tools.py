@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import linecache
 import logging
 import os
 import sys
@@ -26,6 +27,7 @@ import tempfile
 import textwrap
 import types
 import warnings
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -572,7 +574,12 @@ class Tool(BaseTool):
     def from_code(cls, tool_code: str, **kwargs):
         module = types.ModuleType("dynamic_tool")
 
-        exec(tool_code, module.__dict__)
+        # Methods keep their globals alive, not the module that owns them.
+        module.__dict__["__dynamic_tool_module__"] = module
+        filename = f"<dynamic_tool_{id(module)}>"
+        linecache.cache[filename] = (len(tool_code), None, tool_code.splitlines(keepends=True), filename)
+        weakref.finalize(module, linecache.cache.pop, filename, None)
+        exec(compile(tool_code, filename, "exec"), module.__dict__)
 
         # Find the Tool subclass
         tool_class = next(
@@ -586,6 +593,33 @@ class Tool(BaseTool):
 
         if tool_class is None:
             raise ValueError("No Tool subclass found in the code.")
+
+        # The module is not importable, so `inspect` cannot retrieve the source of the class itself
+        class_nodes = [
+            node
+            for node in ast.walk(ast.parse(tool_code))
+            if isinstance(node, ast.ClassDef) and node.name == tool_class.__name__
+        ]
+        if class_nodes:
+            class_node = class_nodes[0]
+            if len(class_nodes) > 1:
+                class_lineno = getattr(tool_class, "__firstlineno__", None)
+                if class_lineno is None:
+                    for member in tool_class.__dict__.values():
+                        func = getattr(member, "__func__", member)
+                        if inspect.isfunction(func) and func.__code__.co_filename == filename:
+                            class_lineno = func.__code__.co_firstlineno
+                            break
+                if class_lineno is not None:
+                    class_node = next(
+                        (
+                            node
+                            for node in class_nodes
+                            if node.lineno <= class_lineno <= (node.end_lineno or node.lineno)
+                        ),
+                        class_node,
+                    )
+            tool_class.__source__ = ast.get_source_segment(tool_code, class_node, padded=True)
 
         if not isinstance(tool_class.inputs, dict):
             tool_class.inputs = ast.literal_eval(tool_class.inputs)
