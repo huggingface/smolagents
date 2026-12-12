@@ -3037,3 +3037,47 @@ class TestLocalPythonExecutorSecurity:
         )
         with expectation:
             executor(code)
+
+
+def test_class_methods_do_not_overwrite_global_functions():
+    code = """
+def foo():
+    return "global"
+
+class A:
+    def foo(self):
+        return "method"
+
+(foo(), A().foo())
+"""
+    result, _ = evaluate_python_code(code, dict(BASE_PYTHON_TOOLS), state={})
+    assert result == ("global", "method")
+
+    code_undefined = """
+class B:
+    def bar(self):
+        return 1
+
+bar
+"""
+    with pytest.raises(InterpreterError, match="not defined"):
+        evaluate_python_code(code_undefined, dict(BASE_PYTHON_TOOLS), state={})
+
+
+@pytest.mark.parametrize("earlier_definition", ["", "def helper():\n    return 'old'\n"])
+def test_class_method_sees_later_global_helper(earlier_definition):
+    code = (
+        earlier_definition
+        + """
+class Worker:
+    def run(self):
+        return helper()
+
+def helper():
+    return "current"
+
+Worker().run()
+"""
+    )
+    result, _ = evaluate_python_code(code, dict(BASE_PYTHON_TOOLS), state={})
+    assert result == "current"
