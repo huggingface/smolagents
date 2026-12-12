@@ -122,6 +122,9 @@ class Tool(BaseTool):
     - **output_schema** (`Dict[str, Any]`, *optional*) -- The JSON schema defining the expected structure of the tool output.
       This can be included in system prompts to help agents understand the expected output format. Note: This is currently
       used for informational purposes only and does not perform actual output validation.
+    - **return_direct** (`bool`, *optional*, defaults to `False`) -- If `True`, the tool's output is returned directly
+      as the agent's final answer instead of being passed back to the model as an observation. Useful for tools whose
+      output already is the answer, e.g. to avoid an extra model call.
 
     You can also override the method [`~Tool.setup`] if your tool has an expensive operation to perform before being
     usable (such as loading a model). [`~Tool.setup`] will be called the first time you use your tool, but not at
@@ -133,6 +136,7 @@ class Tool(BaseTool):
     inputs: dict[str, dict[str, str | type | bool]]
     output_type: str
     output_schema: dict[str, Any] | None = None
+    return_direct: bool = False
 
     def __init__(self, *args, **kwargs):
         self.is_initialized = False
@@ -162,6 +166,11 @@ class Tool(BaseTool):
         output_schema = getattr(self, "output_schema", None)
         if output_schema is not None and not isinstance(output_schema, dict):
             raise TypeError(f"Attribute output_schema should have type dict, got {type(output_schema)} instead.")
+
+        # Validate optional return_direct attribute
+        return_direct = getattr(self, "return_direct", False)
+        if not isinstance(return_direct, bool):
+            raise TypeError(f"Attribute return_direct should have type bool, got {type(return_direct)} instead.")
 
         # - Validate name
         if not is_valid_name(self.name):
@@ -321,6 +330,10 @@ class Tool(BaseTool):
             # Add output_schema if it exists
             if hasattr(self, "output_schema") and self.output_schema is not None:
                 tool_code += f"\n                output_schema = {repr(self.output_schema)}"
+
+            # Add return_direct if it is set
+            if getattr(self, "return_direct", False):
+                tool_code += "\n    return_direct = True"
             import re
 
             def add_self_argument(source_code: str) -> str:
@@ -1058,7 +1071,7 @@ class ToolCollection:
             yield cls(tools)
 
 
-def tool(tool_function: Callable) -> Tool:
+def tool(tool_function: Callable | None = None, *, return_direct: bool = False) -> Tool | Callable[[Callable], Tool]:
     """
     Convert a function into an instance of a dynamically created Tool subclass.
 
@@ -1067,7 +1080,12 @@ def tool(tool_function: Callable) -> Tool:
             Should have type hints for each input and a type hint for the output.
             Should also have a docstring including the description of the function
             and an 'Args:' part where each argument is described.
+        return_direct (`bool`, *optional*, defaults to `False`): If `True`, the tool's output is returned directly
+            as the agent's final answer instead of being passed back to the model as an observation.
+            Use as `@tool(return_direct=True)`.
     """
+    if tool_function is None:
+        return lambda func: tool(func, return_direct=return_direct)
     tool_json_schema = get_json_schema(tool_function)["function"]
     if "return" not in tool_json_schema:
         if len(tool_json_schema["parameters"]["properties"]) == 0:
@@ -1086,6 +1104,7 @@ def tool(tool_function: Callable) -> Tool:
     SimpleTool.description = tool_json_schema["description"]
     SimpleTool.inputs = tool_json_schema["parameters"]["properties"]
     SimpleTool.output_type = tool_json_schema["return"]["type"]
+    SimpleTool.return_direct = return_direct
 
     # Set output_schema if it exists in the JSON schema
     if "output_schema" in tool_json_schema:
@@ -1125,7 +1144,12 @@ def tool(tool_function: Callable) -> Tool:
     #   - Extract decorator lines
     decorator_lines = ""
     if func_node.decorator_list:
-        tool_decorators = [d for d in func_node.decorator_list if isinstance(d, ast.Name) and d.id == "tool"]
+        tool_decorators = [
+            d
+            for d in func_node.decorator_list
+            if (isinstance(d, ast.Name) and d.id == "tool")
+            or (isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id == "tool")
+        ]
         if len(tool_decorators) > 1:
             raise ValueError(
                 f"Multiple @tool decorators found on function '{func_node.name}'. Only one @tool decorator is allowed."
@@ -1152,6 +1176,7 @@ def tool(tool_function: Callable) -> Tool:
             description: str = {json.dumps(textwrap.dedent(tool_json_schema["description"]).strip())}
             inputs: dict[str, dict[str, str]] = {tool_json_schema["parameters"]["properties"]}
             output_type: str = "{tool_json_schema["return"]["type"]}"
+{"            return_direct: bool = True" if return_direct else ""}
 
             def __init__(self):
                 self.is_initialized = True
