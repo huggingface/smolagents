@@ -1570,10 +1570,12 @@ class InferenceClientModel(ApiModel):
             Token used by the Hugging Face API for authentication. This token need to be authorized 'Make calls to the serverless Inference Providers'.
             If the model is gated (like Llama-3 models), the token also needs 'Read access to contents of all public gated repos you can access'.
             If not provided, the class will try to use environment variable 'HF_TOKEN', else use the token stored in the Hugging Face CLI configuration.
-        timeout (`int`, *optional*, defaults to 120):
-            Timeout for the API request, in seconds.
+        timeout (`int`, *optional*):
+            Timeout for the API request, in seconds. Defaults to 120 if neither `timeout`
+            nor `client_kwargs["timeout"]` is set.
         client_kwargs (`dict[str, Any]`, *optional*):
-            Additional keyword arguments to pass to the Hugging Face InferenceClient.
+            Additional keyword arguments to pass to the Hugging Face InferenceClient. An explicit argument
+            takes precedence over the same key in `client_kwargs`.
         custom_role_conversions (`dict[str, str]`, *optional*):
             Custom role conversion mapping to convert message roles in others.
             Useful for specific models that do not support specific message roles like "system".
@@ -1613,7 +1615,7 @@ class InferenceClientModel(ApiModel):
         model_id: str = "Qwen/Qwen3-Next-80B-A3B-Thinking",
         provider: str | None = None,
         token: str | None = None,
-        timeout: int = 120,
+        timeout: int | None = None,
         client_kwargs: dict[str, Any] | None = None,
         custom_role_conversions: dict[str, str] | None = None,
         api_key: str | None = None,
@@ -1628,24 +1630,45 @@ class InferenceClientModel(ApiModel):
                 " It has the exact same behavior as `token`."
             )
         token = token if token is not None else api_key
+
+        # Explicit arguments take precedence when set, but a None default must not
+        # silently drop values supplied through client_kwargs. Keep the None keys as
+        # well, since generate() reads `provider` from this dict.
+        client_kwargs = dict(client_kwargs or {})
+        for key, value in (("provider", provider), ("bill_to", bill_to)):
+            if value is not None:
+                client_kwargs[key] = value
+            else:
+                client_kwargs.setdefault(key, None)
+
+        # `HF_TOKEN` is only the last fallback: a token given through `client_kwargs` wins,
+        # and `InferenceClient` resolves `api_key` as an alias of `token` on its own.
         if token is None:
+            token = client_kwargs.get("token")
+        if token is None and client_kwargs.get("api_key") is None:
             token = os.getenv("HF_TOKEN")
+        if token is not None:
+            client_kwargs["token"] = token
+        else:
+            client_kwargs.setdefault("token", None)
+
+        # `None` means "not set": fall back to `client_kwargs`, then to 120 seconds.
+        if timeout is not None:
+            client_kwargs["timeout"] = timeout
+        elif client_kwargs.get("timeout") is None:
+            client_kwargs["timeout"] = 120
+
         # `InferenceClient` takes the model from its own constructor or per request, never both, and it refuses
         # `model` together with `base_url`. With a base URL the model goes with every call instead, so the caller's
         # `model_id` still reaches the server rather than the client's "dummy" placeholder (#3230).
-        self.client_kwargs = {
-            **(client_kwargs or {}),
-            "provider": provider,
-            "token": token,
-            "timeout": timeout,
-            "bill_to": bill_to,
-        }
-        self.per_request_model = base_url is not None
-
-        if base_url is None:
-            self.client_kwargs["model"] = model_id
+        self.per_request_model = base_url is not None or client_kwargs.get("base_url") is not None
+        if self.per_request_model:
+            if base_url is not None:
+                client_kwargs["base_url"] = base_url
+            client_kwargs.pop("model", None)
         else:
-            self.client_kwargs["base_url"] = base_url
+            client_kwargs["model"] = model_id
+        self.client_kwargs = client_kwargs
         super().__init__(model_id=model_id, custom_role_conversions=custom_role_conversions, **kwargs)
 
     def create_client(self):
