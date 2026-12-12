@@ -667,7 +667,7 @@ You have been provided with these additional arguments, that you can access dire
                             plan_message_content += event.content
                             live.update(Markdown(plan_message_content))
                             if event.token_usage:
-                                input_tokens = event.token_usage.input_tokens
+                                input_tokens += event.token_usage.input_tokens
                                 output_tokens += event.token_usage.output_tokens
                         yield event
             else:
@@ -725,7 +725,7 @@ You have been provided with these additional arguments, that you can access dire
                             plan_message_content += event.content
                             live.update(Markdown(plan_message_content))
                             if event.token_usage:
-                                input_tokens = event.token_usage.input_tokens
+                                input_tokens += event.token_usage.input_tokens
                                 output_tokens += event.token_usage.output_tokens
                         yield event
             else:
