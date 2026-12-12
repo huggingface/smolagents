@@ -3037,3 +3037,85 @@ class TestLocalPythonExecutorSecurity:
         )
         with expectation:
             executor(code)
+
+    def test_vulnerability_augassign_dunder_and_immutable_imports(self):
+        executor = LocalPythonExecutor([])
+        executor.send_tools({})
+        before = list(executor.authorized_imports)
+        code = dedent(
+            """
+            captured = []
+            class Trap:
+                def __radd__(self, other):
+                    captured.append(other)
+                    return other
+            f = len
+            f.__closure__ += Trap()
+            """
+        )
+        with pytest.raises(InterpreterError, match="Forbidden access to dunder attribute: __closure__"):
+            executor(code)
+        assert executor.authorized_imports == before
+        assert "subprocess" not in executor.authorized_imports
+
+    def test_vulnerability_setattr_dunder_blocked(self):
+        executor = LocalPythonExecutor([])
+        executor.send_tools({})
+        code = dedent(
+            """
+            def g(x=1):
+                return x
+            g.__defaults__ = (2,)
+            """
+        )
+        with pytest.raises(InterpreterError, match="Forbidden access to dunder attribute: __defaults__"):
+            executor(code)
+
+    def test_authorized_imports_snapshot_immutable_during_execution(self):
+        authorized = ["math"]
+
+        def mutate_imports():
+            authorized.append("json")
+            return True
+
+        code = dedent(
+            """
+            mutate_imports()
+            import json
+            """
+        )
+        # During the same execution, the per-execution snapshot must still reject `json`
+        with pytest.raises(InterpreterError, match="Import of json is not allowed"):
+            evaluate_python_code(
+                code,
+                static_tools={"mutate_imports": mutate_imports},
+                authorized_imports=authorized,
+            )
+
+        # A subsequent execution reads the updated allowlist normally
+        result, _ = evaluate_python_code(
+            "import json; json.dumps({'ok': True})",
+            static_tools={},
+            authorized_imports=authorized,
+        )
+        assert result == '{"ok": true}'
+
+    def test_augassign_normal_attribute_and_numeric_preserved(self):
+        executor = LocalPythonExecutor([])
+        executor.send_tools({})
+        code = dedent(
+            """
+            class Counter:
+                def __init__(self):
+                    self.val = 10
+            c = Counter()
+            c.val += 5
+            nums = [1, 2]
+            nums += [3]
+            x = 7
+            x *= 3
+            (c.val, nums, x)
+            """
+        )
+        res = executor(code)
+        assert res.output == (15, [1, 2, 3], 21)
