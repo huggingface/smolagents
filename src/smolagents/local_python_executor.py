@@ -21,10 +21,12 @@ import inspect
 import logging
 import math
 import re
+import threading
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FuturesTimeoutError
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
 from importlib import import_module
@@ -282,6 +284,67 @@ class ExecutionTimeoutError(Exception):
     pass
 
 
+class _ExecutionTimeoutController:
+    """Track a worker's active time while its caller waits for completion."""
+
+    def __init__(self, timeout_seconds: int):
+        self.condition = threading.Condition()
+        self.remaining = float(timeout_seconds)
+        self.active_since = time.monotonic()
+        self.pause_depth = 0
+        self.done = False
+
+    def _time_left(self) -> float:
+        if self.pause_depth:
+            return self.remaining
+        return self.remaining - (time.monotonic() - self.active_since)
+
+    def pause(self):
+        with self.condition:
+            self.remaining = self._time_left()
+            self.pause_depth += 1
+            self.condition.notify_all()
+
+    def resume(self):
+        with self.condition:
+            self.pause_depth = max(0, self.pause_depth - 1)
+            if self.pause_depth == 0:
+                self.active_since = time.monotonic()
+            self.condition.notify_all()
+
+    def mark_done(self):
+        with self.condition:
+            self.remaining = self._time_left()
+            self.done = True
+            self.condition.notify_all()
+
+    def wait_until_done_or_timeout(self) -> bool:
+        with self.condition:
+            while not self.done:
+                left = self._time_left()
+                if left <= 0:
+                    return False
+                self.condition.wait(timeout=None if self.pause_depth else left)
+            return self.remaining > 0
+
+
+_execution_timeout = threading.local()
+
+
+@contextmanager
+def pause_execution_timeout() -> Generator[None, None, None]:
+    """Exclude this block from the current worker's execution timeout, if any."""
+    controller = getattr(_execution_timeout, "controller", None)
+    if controller is None:
+        yield
+    else:
+        controller.pause()
+        try:
+            yield
+        finally:
+            controller.resume()
+
+
 def timeout(timeout_seconds: int):
     """
     Decorator to limit the execution time of a function using threading.
@@ -296,24 +359,30 @@ def timeout(timeout_seconds: int):
         ExecutionTimeoutError: If the function execution exceeds the timeout period.
 
     Note:
-        If a timeout occurs, the thread running the function cannot be forcefully killed
-        in Python, so it will continue running in the background until completion. However,
-        the caller will receive a TimeoutError and can continue execution.
+        The executor waits for the worker to finish before propagating a timeout.
     """
 
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
-            # Create a new ThreadPoolExecutor for each call to avoid threading issues
             with ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(func, *args, **kwargs)
-                try:
-                    result = future.result(timeout=timeout_seconds)
-                    return result
-                except FuturesTimeoutError:
-                    raise ExecutionTimeoutError(
-                        f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
-                    )
+                controller = _ExecutionTimeoutController(timeout_seconds)
+
+                def run():
+                    previous = getattr(_execution_timeout, "controller", None)
+                    _execution_timeout.controller = controller
+                    try:
+                        return func(*args, **kwargs)
+                    finally:
+                        _execution_timeout.controller = previous
+                        controller.mark_done()
+
+                future = executor.submit(run)
+                if controller.wait_until_done_or_timeout():
+                    return future.result()
+                raise ExecutionTimeoutError(
+                    f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
+                )
 
         return wrapper
 
@@ -1793,4 +1862,4 @@ class LocalPythonExecutor(PythonExecutor):
         self.static_tools = {**tools, **BASE_PYTHON_TOOLS.copy(), **self.additional_functions}
 
 
-__all__ = ["evaluate_python_code", "LocalPythonExecutor"]
+__all__ = ["evaluate_python_code", "LocalPythonExecutor", "pause_execution_timeout"]
