@@ -535,6 +535,18 @@ def test_truncate_content_positive_max_length_unchanged():
     )
 
 
+@pytest.mark.parametrize("max_length", [1, 3, 21])
+def test_truncate_content_preserves_odd_positive_budget(max_length):
+    """An odd positive budget must keep its extra character in the suffix."""
+    content = "abcdefghijklmnopqrstuvwxyz"
+    expected = (
+        content[: max_length // 2]
+        + f"\n..._This content has been truncated to stay below {max_length} characters_...\n"
+        + content[-((max_length + 1) // 2) :]
+    )
+    assert truncate_content(content, max_length=max_length) == expected
+
+
 def test_agent_gradio_app_template_excludes_class_keyword():
     """Test that the AGENT_GRADIO_APP_TEMPLATE excludes 'class' from agent kwargs."""
 

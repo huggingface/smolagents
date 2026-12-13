@@ -259,10 +259,11 @@ def truncate_content(content: str, max_length: int = MAX_LENGTH_TRUNCATE_CONTENT
         return content
     else:
         half = max(max_length, 0) // 2
+        tail = (max(max_length, 0) + 1) // 2
         return (
             content[:half]
             + f"\n..._This content has been truncated to stay below {max_length} characters_...\n"
-            + (content[-half:] if half else "")
+            + (content[-tail:] if tail else "")
         )
 
 
