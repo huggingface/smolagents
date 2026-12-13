@@ -3064,6 +3064,21 @@ bar
         evaluate_python_code(code_undefined, dict(BASE_PYTHON_TOOLS), state={})
 
 
+def test_class_method_can_call_same_name_global():
+    code = """
+def label():
+    return "global"
+
+class Item:
+    def label(self):
+        return label() + " via method"
+
+Item().label()
+"""
+    result, _ = evaluate_python_code(code, dict(BASE_PYTHON_TOOLS), state={})
+    assert result == "global via method"
+
+
 @pytest.mark.parametrize("earlier_definition", ["", "def helper():\n    return 'old'\n"])
 def test_class_method_sees_later_global_helper(earlier_definition):
     code = (
