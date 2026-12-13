@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from smolagents.cli import load_model
+from smolagents.cli import interactive_mode, load_model, main
 from smolagents.local_python_executor import CodeOutput, LocalPythonExecutor
 from smolagents.models import InferenceClientModel, LiteLLMModel, OpenAIModel, TransformersModel
 
@@ -15,9 +15,45 @@ def set_env_vars(monkeypatch):
     monkeypatch.setenv("HF_TOKEN", "test_hf_api_key")
 
 
-def test_load_model_openai_model(set_env_vars):
+def test_interactive_mode_tool_calling():
+    with (
+        patch.object(sys, "argv", ["smolagent"]),
+        patch("smolagents.cli.TOOL_MAPPING", {}),
+        patch("smolagents.cli.Prompt.ask", side_effect=["tool_calling", "", "InferenceClientModel", "model", "task"]),
+        patch("smolagents.cli.Confirm.ask", return_value=False),
+        patch("smolagents.cli.load_dotenv"),
+        patch("smolagents.cli.load_model") as load,
+        patch("smolagents.cli.CodeAgent") as code_agent,
+        patch("smolagents.cli.ToolCallingAgent") as tool_agent,
+    ):
+        main()
+
+    code_agent.assert_not_called()
+    tool_agent.assert_called_once_with(tools=[], model=load.return_value, stream_outputs=True)
+    tool_agent.return_value.run.assert_called_once_with("task")
+
+
+def test_interactive_mode_openai_model():
+    answers = ["code", "", "OpenAIModel", "model", "", "https://api.test.com", "test_key", "", "task"]
+    with (
+        patch("smolagents.cli.TOOL_MAPPING", {}),
+        patch("smolagents.cli.Prompt.ask", side_effect=answers) as ask,
+        patch("smolagents.cli.Confirm.ask", return_value=True),
+    ):
+        _, _, model_type, _, _, api_base, api_key, _, _ = interactive_mode()
+
+    choices = ask.call_args_list[2].kwargs["choices"]
+    assert "OpenAIModel" in choices
+    assert "OpenAIServerModel" not in choices
+    assert model_type == "OpenAIModel"
+    assert api_base == "https://api.test.com"
+    assert api_key == "test_key"
+
+
+@pytest.mark.parametrize("model_type", ["OpenAIModel", "OpenAIServerModel"])
+def test_load_model_openai_model(set_env_vars, model_type):
     with patch("openai.OpenAI") as MockOpenAI:
-        model = load_model("OpenAIModel", "test_model_id")
+        model = load_model(model_type, "test_model_id")
     assert isinstance(model, OpenAIModel)
     assert model.model_id == "test_model_id"
     assert MockOpenAI.call_count == 1
