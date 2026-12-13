@@ -1569,6 +1569,23 @@ def test_get_clean_message_list_flatten_messages_as_text():
 
 
 @pytest.mark.parametrize(
+    "texts_by_message, expected",
+    [
+        pytest.param([["A", "B"]], "A\nB", id="multiple-blocks"),
+        pytest.param([["A", "B"], ["C", "D"]], "A\nB\nC\nD", id="consecutive-messages"),
+        pytest.param([[]], "", id="empty-content"),
+    ],
+)
+def test_get_clean_message_list_flattens_text_blocks(texts_by_message, expected):
+    messages = [
+        ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": text} for text in texts])
+        for texts in texts_by_message
+    ]
+    result = get_clean_message_list(messages, flatten_messages_as_text=True)
+    assert result == [{"role": MessageRole.USER, "content": expected}]
+
+
+@pytest.mark.parametrize(
     "model_class, model_kwargs, patching, expected_flatten_messages_as_text",
     [
         (AzureOpenAIModel, {}, ("openai.AzureOpenAI", {}), False),
