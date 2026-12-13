@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -124,3 +126,15 @@ def test_run_smolagent_missing_tool_dependency(capsys, error_message):
     captured = capsys.readouterr().out
     assert error_message in captured
     assert "smolagents[toolkit]" in captured
+
+
+def test_python_m_smolagents_help():
+    result = subprocess.run(
+        [sys.executable, "-W", "error::RuntimeWarning", "-m", "smolagents", "--help"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, (
+        f"python -m smolagents --help exited {result.returncode}.\nstdout: {result.stdout}\nstderr: {result.stderr}"
+    )
+    assert "smolagent" in result.stdout, f"Expected 'smolagent' in usage output, got:\n{result.stdout}"
