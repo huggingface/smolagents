@@ -1812,6 +1812,47 @@ class TestToolCallingAgent:
         assert agent.memory.steps[1].model_output_message.tool_calls[1].function.name == "test_tool"
         assert agent.memory.steps[1].observations == "Processed: output1\nProcessed: output2"
 
+    def test_closing_run_stream_closes_inner_step_stream(self):
+        """Closing agent.run(stream=True) early must close the inner step stream."""
+
+        class TrackingIter:
+            def __init__(self):
+                self.closed = False
+                self._gen = self._make()
+
+            def _make(self):
+                yield "step-output-1"
+                yield "step-output-2"
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                return next(self._gen)
+
+            def close(self):
+                self.closed = True
+                self._gen.close()
+
+        class FakeModel:
+            model_id = "fake-model"
+
+        tracker = TrackingIter()
+        agent = ToolCallingAgent(model=FakeModel(), tools=[])
+        agent.planning_interval = None
+        agent._step_stream = lambda action_step: tracker
+
+        stream = agent.run("do a task", stream=True)
+        assert next(stream) == "step-output-1"
+        try:
+            stream.close()
+        except RuntimeError:
+            # _run_stream yields inside its finally block, so close() itself
+            # raises "generator ignored GeneratorExit" (pre-existing); the
+            # inner stream must still have been closed by propagation.
+            pass
+        assert tracker.closed
+
     @patch("openai.OpenAI")
     def test_toolcalling_agent_final_answer_cannot_be_called_with_parallel_tool_calls(
         self, mock_openai_client, test_tool
