@@ -562,6 +562,46 @@ def evaluate_class_def(
     else:
         class_dict = {}
 
+    def _assign_class_target(target, val):
+        # Class-body assignments resolve names in the class namespace first,
+        # then the outer state (like locals shadowing globals at runtime).
+        merged_state = {**state, **class_dict}
+        if isinstance(target, ast.Name):
+            class_dict[target.id] = val
+        elif isinstance(target, ast.Attribute):
+            obj = evaluate_ast(target.value, merged_state, static_tools, custom_tools, authorized_imports)
+            setattr(obj, target.attr, val)
+        elif isinstance(target, ast.Subscript):
+            container = evaluate_ast(target.value, merged_state, static_tools, custom_tools, authorized_imports)
+            index = evaluate_ast(target.slice, merged_state, static_tools, custom_tools, authorized_imports)
+            container[index] = val
+        elif isinstance(target, ast.Starred):
+            _assign_class_target(target.value, val)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            try:
+                values = list(val)
+            except TypeError:
+                raise InterpreterError(f"cannot unpack non-iterable {type(val).__name__} object in class body")
+            elts = list(target.elts)
+            starred_idx = next((i for i, e in enumerate(elts) if isinstance(e, ast.Starred)), None)
+            if starred_idx is None:
+                if len(values) != len(elts):
+                    raise InterpreterError(f"cannot unpack {len(values)} values into {len(elts)} class-body targets")
+                for elt_target, elt_value in zip(elts, values):
+                    _assign_class_target(elt_target, elt_value)
+            else:
+                head, tail = elts[:starred_idx], elts[starred_idx + 1 :]
+                if len(values) < len(head) + len(tail):
+                    raise InterpreterError(f"cannot unpack {len(values)} values into {len(elts)} class-body targets")
+                for elt_target, elt_value in zip(head, values[: len(head)]):
+                    _assign_class_target(elt_target, elt_value)
+                mid_end = len(values) - len(tail) if tail else None
+                _assign_class_target(elts[starred_idx].value, values[len(head) : mid_end])
+                for elt_target, elt_value in zip(tail, values[len(values) - len(tail) :] if tail else []):
+                    _assign_class_target(elt_target, elt_value)
+        else:
+            raise InterpreterError(f"Unsupported assignment target in class body: {type(target).__name__}")
+
     for stmt in class_def.body:
         if isinstance(stmt, ast.FunctionDef):
             class_dict[stmt.name] = evaluate_ast(stmt, state, static_tools, custom_tools, authorized_imports)
@@ -595,11 +635,7 @@ def evaluate_class_def(
         elif isinstance(stmt, ast.Assign):
             value = evaluate_ast(stmt.value, state, static_tools, custom_tools, authorized_imports)
             for target in stmt.targets:
-                if isinstance(target, ast.Name):
-                    class_dict[target.id] = value
-                elif isinstance(target, ast.Attribute):
-                    obj = evaluate_ast(target.value, class_dict, static_tools, custom_tools, authorized_imports)
-                    setattr(obj, target.attr, value)
+                _assign_class_target(target, value)
         elif isinstance(stmt, ast.Pass):
             pass
         elif (

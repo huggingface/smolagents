@@ -248,6 +248,28 @@ test_func(**None)
         assert state["TestClass"].data.attr1 == "value1"
         assert state["TestClass"].data.attr2 == "value2"
 
+    def test_evaluate_class_def_with_assign_tuple_and_subscript_targets(self):
+        """
+        Test evaluate_class_def function when stmt is an instance of ast.Assign with
+        ast.Tuple (including starred) and ast.Subscript targets.
+        """
+        code = dedent("""
+        table = {"value": 2}
+        class TestClass:
+            lower, upper = (2, 7)
+            first, *middle, last = [1, 2, 3, 4]
+            table["value"] = 7
+        result = (TestClass.lower, TestClass.upper, TestClass.first, TestClass.middle, TestClass.last, table["value"])
+        """)
+
+        state = {}
+        result, _ = evaluate_python_code(code, BASE_PYTHON_TOOLS, state=state)
+
+        assert result == (2, 7, 1, [2, 3], 4, 7)
+        assert state["TestClass"].lower == 2
+        assert state["TestClass"].upper == 7
+        assert state["table"] == {"value": 7}
+
     def test_evaluate_constant(self):
         code = "x = 3"
         state = {}
