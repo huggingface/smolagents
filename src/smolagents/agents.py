@@ -1372,16 +1372,19 @@ class ToolCallingAgent(MultiStepAgent):
         Yields:
             `ToolCall | ToolOutput`: The tool call or tool output.
         """
-        parallel_calls: dict[str, ToolCall] = {}
+        # Calls must stay keyed by position, not by id: models can repeat an id and
+        # streamed replies fill missing ids with "", so keying by id silently drops
+        # the earlier call before it ever runs (#3275).
+        parallel_calls: list[ToolCall] = []
         assert chat_message.tool_calls is not None
         for chat_tool_call in chat_message.tool_calls:
             tool_call = ToolCall(
                 name=chat_tool_call.function.name, arguments=chat_tool_call.function.arguments, id=chat_tool_call.id
             )
             yield tool_call
-            parallel_calls[tool_call.id] = tool_call
+            parallel_calls.append(tool_call)
 
-        memory_step.tool_calls = [parallel_calls[k] for k in sorted(parallel_calls.keys())]
+        memory_step.tool_calls = parallel_calls
         memory_step.observations = memory_step.observations or ""
 
         # Helper function to process a single tool call
@@ -1419,7 +1422,7 @@ class ToolCallingAgent(MultiStepAgent):
             )
 
         # Process tool calls in parallel
-        outputs = {}
+        outputs: dict[int, ToolOutput] = {}
         initial_observations = memory_step.observations or ""
 
         def _sync_observations() -> None:
@@ -1428,8 +1431,8 @@ class ToolCallingAgent(MultiStepAgent):
                 obs += outputs[k].observation + "\n"
             memory_step.observations = obs.rstrip("\n") if obs else obs
 
-        def record_completed(tool_output: ToolOutput) -> None:
-            outputs[tool_output.id] = tool_output
+        def record_completed(index: int, tool_output: ToolOutput) -> None:
+            outputs[index] = tool_output
             _sync_observations()
 
         if not parallel_calls:
@@ -1437,29 +1440,28 @@ class ToolCallingAgent(MultiStepAgent):
             return
         if len(parallel_calls) == 1:
             # If there's only one call, process it directly
-            tool_call = list(parallel_calls.values())[0]
+            tool_call = parallel_calls[0]
             tool_output = process_single_tool_call(tool_call)
-            record_completed(tool_output)
+            record_completed(0, tool_output)
             yield tool_output
         elif parallel_calls:
             # If multiple tool calls, process them in parallel
-            futures = []
+            futures = {}
             try:
                 with ThreadPoolExecutor(self.max_tool_threads) as executor:
-                    for tool_call in parallel_calls.values():
+                    for index, tool_call in enumerate(parallel_calls):
                         ctx = copy_context()
-                        futures.append(executor.submit(ctx.run, process_single_tool_call, tool_call))
+                        futures[executor.submit(ctx.run, process_single_tool_call, tool_call)] = index
                     for future in as_completed(futures):
                         tool_output = future.result()
-                        record_completed(tool_output)
+                        record_completed(futures[future], tool_output)
                         yield tool_output
             finally:
                 updated = False
-                for future in futures:
+                for future, index in futures.items():
                     if future.done() and not future.cancelled() and future.exception() is None:
-                        tool_output = future.result()
-                        if tool_output.id not in outputs:
-                            outputs[tool_output.id] = tool_output
+                        if index not in outputs:
+                            outputs[index] = future.result()
                             updated = True
                 if updated:
                     _sync_observations()
