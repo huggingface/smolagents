@@ -731,6 +731,45 @@ class TestLiteLLMRouterModel:
             assert result.token_usage is None
 
 
+class TestRateLimitErrorClassification:
+    @pytest.mark.parametrize(
+        "message,expected",
+        [
+            ("Error code: 429 - Rate limit exceeded", True),
+            ("429 RESOURCE_EXHAUSTED: Quota exceeded for metric generate requests per minute", True),
+            ("Error code: 429 - {'error': {'type': 'insufficient_quota'}}", False),
+        ],
+    )
+    def test_classification(self, message, expected):
+        from smolagents.models import is_rate_limit_error
+
+        assert is_rate_limit_error(Exception(message)) is expected
+
+    def test_insufficient_quota_stops_after_first_call(self):
+        import httpx
+        import openai
+
+        body = {
+            "error": {
+                "message": "You exceeded your current quota, please check your plan and billing details.",
+                "type": "insufficient_quota",
+                "param": None,
+                "code": "insufficient_quota",
+            }
+        }
+        request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        response = httpx.Response(429, request=request, json=body)
+        quota_error = openai.RateLimitError(f"Error code: 429 - {body}", response=response, body=body["error"])
+
+        with patch("openai.OpenAI"), patch("smolagents.models.RETRY_WAIT", 0):
+            model = OpenAIModel(model_id="gpt-4o-mini", api_key="test-key")
+        with patch.object(model.client.chat.completions, "create", side_effect=quota_error) as create:
+            with pytest.raises(openai.RateLimitError):
+                model.generate([ChatMessage(role=MessageRole.USER, content="Hello")])
+
+        assert create.call_count == 1
+
+
 class TestOpenAIModel:
     def test_client_kwargs_passed_correctly(self):
         model_id = "gpt-3.5-turbo"
