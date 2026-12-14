@@ -116,3 +116,54 @@ class AgentTextTests(unittest.TestCase):
 
         self.assertEqual(string, agent_type.to_string())
         self.assertEqual(string, agent_type.to_raw())
+
+
+class AgentImagePilCompatTests(unittest.TestCase):
+    def test_pil_operations_on_wrapped_image(self):
+        raw = PIL.Image.new("RGB", (7, 11), color="red")
+        wrapped = AgentImage(raw)
+
+        self.assertIsInstance(wrapped, PIL.Image.Image)
+        self.assertEqual(wrapped.size, (7, 11))
+        self.assertEqual(wrapped.width, 7)
+        self.assertEqual(wrapped.height, 11)
+        self.assertEqual(wrapped.mode, "RGB")
+        self.assertEqual(wrapped.getpixel((0, 0)), (255, 0, 0))
+        self.assertEqual(wrapped.resize((14, 22)).size, (14, 22))
+        self.assertEqual(wrapped.crop((0, 0, 3, 3)).size, (3, 3))
+
+        rewrapped = AgentImage(wrapped)
+        self.assertEqual(rewrapped.size, (7, 11))
+        self.assertEqual(rewrapped.getpixel((0, 0)), (255, 0, 0))
+
+    def test_pil_operations_from_bytes(self):
+        from io import BytesIO
+
+        buf = BytesIO()
+        PIL.Image.new("RGB", (5, 9), color="blue").save(buf, format="PNG")
+        wrapped = AgentImage(buf.getvalue())
+
+        self.assertEqual(wrapped.size, (5, 9))
+        self.assertEqual(wrapped.mode, "RGB")
+        self.assertEqual(wrapped.getpixel((0, 0)), (0, 0, 255))
+
+    def test_sanitized_tool_output_supports_pil_operations(self):
+        from smolagents import Tool
+
+        class GenerateImage(Tool):
+            name = "generate_image"
+            description = "Generate an RGB image."
+            inputs = {}
+            output_type = "image"
+
+            def forward(self):
+                return PIL.Image.new("RGB", (7, 11), color="red")
+
+        wrapped = GenerateImage()(sanitize_inputs_outputs=True)
+        self.assertIsInstance(wrapped, AgentImage)
+        self.assertIsInstance(wrapped, PIL.Image.Image)
+        self.assertEqual(wrapped.size, (7, 11))
+        self.assertEqual(wrapped.mode, "RGB")
+        self.assertEqual(wrapped.getpixel((0, 0)), (255, 0, 0))
+        self.assertEqual(wrapped.resize((14, 22)).size, (14, 22))
+        self.assertEqual(wrapped.crop((0, 0, 3, 3)).size, (3, 3))
