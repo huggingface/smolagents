@@ -1066,3 +1066,25 @@ def test_validate_tool_arguments_nullable(scenario, type_hint, default, input_va
     else:
         # Should not raise any exception
         validate_tool_arguments(test_tool, input_dict)
+
+
+def test_validate_tool_arguments_union_types():
+    class UnionTool(Tool):
+        name = "union_tool"
+        description = "Tool with union-typed input"
+        inputs = {"value": {"type": ["number", "string"], "description": "Number or string"}}
+        output_type = "string"
+
+        def forward(self, value):
+            return str(value)
+
+    t = UnionTool()
+    validate_tool_arguments(t, {"value": 42})
+    validate_tool_arguments(t, {"value": 3.14})
+    validate_tool_arguments(t, {"value": "hello"})
+    validate_tool_arguments(t, 42)
+    validate_tool_arguments(t, "hello")
+    with pytest.raises(TypeError):
+        validate_tool_arguments(t, {"value": [1, 2]})
+    with pytest.raises(TypeError):
+        validate_tool_arguments(t, [1, 2])
