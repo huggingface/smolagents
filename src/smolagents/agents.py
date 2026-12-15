@@ -557,16 +557,16 @@ You have been provided with these additional arguments, that you can access dire
                 for element in self._generate_planning_step(
                     task, is_first_step=len(self.memory.steps) == 1, step=self.step_number
                 ):  # Don't use the attribute step_number here, because there can be steps from previous runs
+                    if isinstance(element, PlanningStep):
+                        planning_step = element
+                        planning_step.timing = Timing(
+                            start_time=planning_start_time,
+                            end_time=time.time(),
+                        )
+                        self._finalize_step(planning_step)
+                        self.memory.steps.append(planning_step)
                     yield element
-                    planning_step = element
                 assert isinstance(planning_step, PlanningStep)  # Last yielded element should be a PlanningStep
-                planning_end_time = time.time()
-                planning_step.timing = Timing(
-                    start_time=planning_start_time,
-                    end_time=planning_end_time,
-                )
-                self._finalize_step(planning_step)
-                self.memory.steps.append(planning_step)
 
             # Start action step!
             action_step_start_time = time.time()

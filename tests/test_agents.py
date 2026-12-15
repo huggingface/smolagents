@@ -2626,3 +2626,61 @@ def test_tool_calling_agents_raises_agent_execution_error_when_tool_raises():
     agent = ToolCallingAgent(model=FakeToolCallModel(), tools=[_sample_tool])
     with pytest.raises(AgentExecutionError):
         agent.execute_tool_call(_sample_tool.name, "sample")
+
+
+@pytest.mark.parametrize("agent_cls", [CodeAgent, ToolCallingAgent])
+def test_closing_stream_on_completed_planning_step_records_memory_callbacks_and_tokens(agent_cls):
+    class _PlanStubModel(Model):
+        def generate(self, messages, **kwargs):
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="Plan only",
+                token_usage=TokenUsage(input_tokens=10, output_tokens=4),
+            )
+
+    seen = []
+    agent = agent_cls(
+        tools=[],
+        model=_PlanStubModel(),
+        planning_interval=1,
+        step_callbacks={PlanningStep: seen.append},
+    )
+    stream = agent.run("Plan a task", stream=True)
+    plan = next(stream)
+    assert isinstance(plan, PlanningStep)
+    stream.close()
+
+    assert agent.memory.steps[-1] is plan
+    assert plan.timing.end_time is not None
+    assert len(seen) == 1
+    assert seen[0] is plan
+    assert agent.monitor.get_total_token_counts() == TokenUsage(input_tokens=10, output_tokens=4)
+
+
+def test_closing_stream_on_partial_planning_delta_does_not_record_incomplete_plan():
+    from smolagents.models import ChatMessageStreamDelta
+
+    class _StreamingPlanStubModel(Model):
+        def generate_stream(self, messages, **kwargs):
+            yield ChatMessageStreamDelta(content="Partial ")
+            yield ChatMessageStreamDelta(
+                content="plan",
+                token_usage=TokenUsage(input_tokens=10, output_tokens=4),
+            )
+
+    seen = []
+    agent = CodeAgent(
+        tools=[],
+        model=_StreamingPlanStubModel(),
+        planning_interval=1,
+        stream_outputs=True,
+        step_callbacks={PlanningStep: seen.append},
+    )
+    stream = agent.run("Plan a task", stream=True)
+    delta = next(stream)
+    assert isinstance(delta, ChatMessageStreamDelta)
+    stream.close()
+
+    assert not any(isinstance(step, PlanningStep) for step in agent.memory.steps)
+    assert seen == []
+    assert agent.monitor.get_total_token_counts() == TokenUsage(input_tokens=0, output_tokens=0)
