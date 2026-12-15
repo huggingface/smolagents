@@ -60,6 +60,7 @@ from smolagents.memory import (
 )
 from smolagents.models import (
     ChatMessage,
+    ChatMessageStreamDelta,
     ChatMessageToolCall,
     ChatMessageToolCallFunction,
     InferenceClientModel,
@@ -283,6 +284,32 @@ result = 2**3.6452
                 content="llm plan again",
                 token_usage=TokenUsage(input_tokens=10, output_tokens=10),
             )
+
+
+class FakeCodeModelPlanningStream(Model):
+    """Planning model whose stream records whether its generator was closed."""
+
+    def __init__(self):
+        self.stream_closed = False
+
+    def generate_stream(self, messages, stop_sequences=None):
+        try:
+            yield ChatMessageStreamDelta(content="llm plan")
+            yield ChatMessageStreamDelta(content=" update")
+        finally:
+            self.stream_closed = True
+
+    def generate(self, messages, stop_sequences=None):
+        return ChatMessage(
+            role=MessageRole.ASSISTANT,
+            content="""
+Thought: I can now answer the initial question
+<code>
+final_answer(7.2904)
+</code>
+""",
+            token_usage=TokenUsage(input_tokens=10, output_tokens=10),
+        )
 
 
 class FakeCodeModelError(Model):
@@ -819,6 +846,31 @@ nested_answer()
         assert previous_task in conversation_text, "Previous task should be included in the conversation history"
         assert task in conversation_text, "Current task should be included in the conversation history"
         assert "tools" in conversation_text, "Tool interactions should be included in the conversation history"
+
+    def test_run_stream_close_closes_planning_model_stream(self):
+        """Closing agent.run(stream=True) early must close the model's planning stream.
+
+        With planning_interval=1 the first step goes through _generate_planning_step,
+        which consumes model.generate_stream(). When the consumer closes the run
+        generator after the first streamed delta, the nested model stream must be
+        closed promptly (its finally block runs) instead of being left suspended.
+        """
+        model = FakeCodeModelPlanningStream()
+        agent = CodeAgent(
+            tools=[],
+            model=model,
+            planning_interval=1,
+            stream_outputs=True,
+            max_steps=3,
+        )
+
+        stream = agent.run("Dummy task.", stream=True)
+        first_element = next(stream)
+        assert isinstance(first_element, ChatMessageStreamDelta)
+        assert not model.stream_closed
+
+        stream.close()
+        assert model.stream_closed
 
 
 class CustomFinalAnswerTool(FinalAnswerTool):
