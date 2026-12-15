@@ -771,11 +771,14 @@ class Tool(BaseTool):
             def __init__(self, _langchain_tool):
                 self.name = _langchain_tool.name.lower()
                 self.description = _langchain_tool.description
-                self.inputs = _langchain_tool.args.copy()
+                self.inputs = {
+                    key: (val.copy() if isinstance(val, dict) else val)
+                    for key, val in _langchain_tool.args.items()
+                }
                 for input_content in self.inputs.values():
-                    if "title" in input_content:
-                        input_content.pop("title")
-                    input_content["description"] = ""
+                    if isinstance(input_content, dict):
+                        input_content.pop("title", None)
+                        input_content.setdefault("description", "")
                 self.output_type = "string"
                 self.langchain_tool = _langchain_tool
                 self.is_initialized = True
