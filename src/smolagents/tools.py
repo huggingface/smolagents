@@ -1392,12 +1392,13 @@ def validate_tool_arguments(tool: Tool, arguments: Any) -> None:
             expected_type_is_nullable = tool.inputs[key].get("nullable", False)
 
             # Type is valid if it matches, is "any", or is null for nullable parameters
+            expected_types = [expected_type] if isinstance(expected_type, str) else expected_type
             if (
-                (actual_type != expected_type if isinstance(expected_type, str) else actual_type not in expected_type)
-                and expected_type != "any"
+                actual_type not in expected_types
+                and "any" not in expected_types
                 and not (actual_type == "null" and expected_type_is_nullable)
             ):
-                if actual_type == "integer" and expected_type == "number":
+                if actual_type == "integer" and "number" in expected_types:
                     continue
                 raise TypeError(f"Argument {key} has type '{actual_type}' but should be '{tool.inputs[key]['type']}'")
 
@@ -1407,8 +1408,17 @@ def validate_tool_arguments(tool: Tool, arguments: Any) -> None:
                 raise ValueError(f"Argument {key} is required")
         return None
     else:
-        expected_type = list(tool.inputs.values())[0]["type"]
-        if _get_json_schema_type(type(arguments))["type"] != expected_type and not expected_type == "any":
+        first_schema = list(tool.inputs.values())[0]
+        expected_type = first_schema["type"]
+        expected_type_is_nullable = first_schema.get("nullable", False)
+        actual_type = _get_json_schema_type(type(arguments))["type"]
+        expected_types = [expected_type] if isinstance(expected_type, str) else expected_type
+        if (
+            actual_type not in expected_types
+            and "any" not in expected_types
+            and not (actual_type == "null" and expected_type_is_nullable)
+            and not (actual_type == "integer" and "number" in expected_types)
+        ):
             raise TypeError(f"Argument has type '{type(arguments).__name__}' but should be '{expected_type}'")
 
 
