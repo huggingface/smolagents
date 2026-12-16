@@ -796,6 +796,143 @@ class TestToolDecorator:
         assert "            multiplier: int=2," not in forward_source
 
 
+class TestToolFromSpace:
+    SPACE_API = {
+        "named_endpoints": {
+            "/predict": {
+                "parameters": [
+                    {
+                        "parameter_name": "prompt",
+                        "component": "Textbox",
+                        "parameter_has_default": False,
+                        "type": {"type": "string"},
+                        "python_type": {"type": "str", "description": ""},
+                    },
+                    {
+                        "parameter_name": "document",
+                        "component": "File",
+                        "parameter_has_default": False,
+                        "type": {"type": "object"},
+                        "python_type": {"type": "filepath", "description": ""},
+                    },
+                    {
+                        # Image inputs describe their type without the "filepath" marker: recognized by component
+                        "parameter_name": "picture",
+                        "component": "Image",
+                        "parameter_has_default": True,
+                        "type": {"type": "object"},
+                        "python_type": {"type": "dict(path: str | None, url: str | None)", "description": ""},
+                    },
+                    {
+                        # Text input whose type mentions files: not a file input
+                        "parameter_name": "message",
+                        "component": "MultimodalTextbox",
+                        "parameter_has_default": True,
+                        "type": {"type": "object"},
+                        "python_type": {"type": "dict(text: str, files: list[filepath])", "description": ""},
+                    },
+                ],
+                "returns": [{"component": "Textbox"}],
+            }
+        }
+    }
+
+    @pytest.fixture
+    def space_tool(self):
+        with patch("gradio_client.Client") as mock_client_cls, patch("gradio_client.handle_file") as mock_handle_file:
+            mock_client = mock_client_cls.return_value
+            mock_client.view_api.return_value = self.SPACE_API
+            mock_client.predict.return_value = "ok"
+            mock_handle_file.side_effect = lambda path: {"uploaded": path}
+            space_tool = Tool.from_space("user/space", name="space_tool", description="A Space", api_name="/predict")
+            yield space_tool, mock_client, mock_handle_file
+
+    def test_file_parameters_detected(self, space_tool):
+        tool, _, _ = space_tool
+        assert tool.parameter_names == ["prompt", "document", "picture", "message"]
+        assert tool.file_parameter_names == {"document", "picture"}
+        assert tool.file_accepting_parameter_names == {"document", "picture", "message"}
+
+    @pytest.mark.parametrize("as_kwargs", [False, True])
+    def test_local_path_to_text_parameter_is_not_uploaded(self, space_tool, tmp_path, as_kwargs):
+        tool, mock_client, mock_handle_file = space_tool
+        secret = tmp_path / "secret.txt"
+        secret.write_text("secret")
+        text_inputs = [str(secret), "https://example.com/page"]
+        for text in text_inputs:
+            if as_kwargs:
+                tool.forward(prompt=text, message=text)
+                assert mock_client.predict.call_args.kwargs == {
+                    "api_name": "/predict",
+                    "prompt": text,
+                    "message": text,
+                }
+            else:
+                tool.forward(text, None, None, text)
+                assert mock_client.predict.call_args.args == (text, None, None, text)
+        mock_handle_file.assert_not_called()
+
+    @pytest.mark.parametrize("as_kwargs", [False, True])
+    def test_local_path_to_file_parameters_is_uploaded(self, space_tool, tmp_path, as_kwargs):
+        tool, mock_client, mock_handle_file = space_tool
+        document = tmp_path / "document.pdf"
+        document.write_bytes(b"%PDF")
+        if as_kwargs:
+            tool.forward(prompt="Summarize", document=str(document), picture=str(document))
+            call_kwargs = mock_client.predict.call_args.kwargs
+            assert call_kwargs["prompt"] == "Summarize"
+            assert call_kwargs["document"] == call_kwargs["picture"] == {"uploaded": str(document)}
+        else:
+            tool.forward("Summarize", str(document), str(document))
+            assert mock_client.predict.call_args.args == (
+                "Summarize",
+                {"uploaded": str(document)},
+                {"uploaded": str(document)},
+            )
+        assert mock_handle_file.call_count == 2
+
+    @pytest.mark.parametrize("as_kwargs", [False, True])
+    @pytest.mark.parametrize(
+        "wrap",
+        [
+            lambda file_object: file_object,
+            lambda file_object: [file_object],
+            lambda file_object: (file_object,),
+            lambda file_object: {"a": ({"b": file_object},)},
+        ],
+        ids=["plain", "list", "tuple", "nested"],
+    )
+    def test_file_object_to_text_parameter_is_rejected(self, space_tool, tmp_path, wrap, as_kwargs):
+        tool, mock_client, _ = space_tool
+        secret = tmp_path / "secret.txt"
+        secret.write_text("secret")
+        value = wrap({"path": str(secret), "meta": {"_type": "gradio.FileData"}})
+        with pytest.raises(ValueError, match="'prompt' contains a file object"):
+            if as_kwargs:
+                tool.forward(prompt=value)
+            else:
+                tool.forward(value)
+        mock_client.predict.assert_not_called()
+
+    @pytest.mark.parametrize("as_kwargs", [False, True])
+    def test_file_object_to_file_accepting_parameter_is_kept(self, space_tool, tmp_path, as_kwargs):
+        tool, mock_client, _ = space_tool
+        image = tmp_path / "image.png"
+        image.write_bytes(b"png")
+        message = {"text": "Describe", "files": [{"path": str(image), "meta": {"_type": "gradio.FileData"}}]}
+        prompt = {"path": "not a file object"}
+        if as_kwargs:
+            tool.forward(prompt=prompt, message=message)
+            assert mock_client.predict.call_args.kwargs == {
+                "api_name": "/predict",
+                "prompt": prompt,
+                "message": message,
+            }
+        else:
+            tool.forward(prompt, None, None, message)
+            assert mock_client.predict.call_args.args == (prompt, None, None, message)
+
+
 @pytest.fixture
 def mock_server_parameters():
     return MagicMock()
