@@ -39,6 +39,20 @@ class DefaultToolTests(unittest.TestCase):
         assert isinstance(result, str)
         assert "Hugging Face – The AI community building the future" in result
 
+    def test_visit_webpage_preserves_code_block_newlines(self):
+        html_content = (
+            "<p>Paragraph 1</p>\n\n\n\n<p>Paragraph 2</p>"
+            '<pre><code class="language-python">text = """A\n\n\n\nB"""\n</code></pre>'
+        )
+        with patch("requests.get") as mock_get:
+            mock_get.return_value.text = html_content
+            mock_get.return_value.raise_for_status = lambda: None
+
+            result = VisitWebpageTool()("https://example.com")
+
+        assert "Paragraph 1\n\nParagraph 2" in result
+        assert 'text = """A\n\n\n\nB"""' in result
+
     @require_run_all
     def test_ddgs_with_kwargs(self):
         result = DuckDuckGoSearchTool(timeout=20)("DeepSeek parent company")

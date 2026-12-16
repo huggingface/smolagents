@@ -532,7 +532,10 @@ class VisitWebpageTool(Tool):
             markdown_content = markdownify(response.text).strip()
 
             # Remove multiple line breaks
-            markdown_content = re.sub(r"\n{3,}", "\n\n", markdown_content)
+            parts = re.split(r"(```[\s\S]*?```|~~~[\s\S]*?~~~)", markdown_content)
+            for i in range(0, len(parts), 2):
+                parts[i] = re.sub(r"\n{3,}", "\n\n", parts[i])
+            markdown_content = "".join(parts)
 
             return self._truncate_content(markdown_content, self.max_output_length)
 
