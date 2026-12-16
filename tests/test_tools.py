@@ -1203,3 +1203,46 @@ def test_validate_tool_arguments_nullable(scenario, type_hint, default, input_va
     else:
         # Should not raise any exception
         validate_tool_arguments(test_tool, input_dict)
+
+
+class TestToolFromSpaceClient:
+    SPACE_API = {
+        "named_endpoints": {
+            "/predict": {
+                "parameters": [
+                    {
+                        "parameter_name": "prompt",
+                        "component": "Textbox",
+                        "parameter_has_default": False,
+                        "type": {"type": "string"},
+                        "python_type": {"type": "str", "description": ""},
+                    }
+                ],
+                "returns": [{"component": "Textbox"}],
+            }
+        }
+    }
+
+    @pytest.mark.parametrize("token_argument", ["token", "hf_token"])
+    def test_token_is_passed_with_the_argument_name_of_the_installed_gradio_client(self, token_argument):
+        received = {}
+        space_api = self.SPACE_API
+
+        # gradio_client >= 2.0 takes `token`, older versions take `hf_token`
+        def init(self, src, **kwargs):
+            received.update(src=src, **kwargs)
+
+        init.__signature__ = inspect.Signature(
+            [
+                inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD),
+                inspect.Parameter("src", inspect.Parameter.POSITIONAL_OR_KEYWORD),
+                inspect.Parameter(token_argument, inspect.Parameter.KEYWORD_ONLY, default=None),
+            ]
+        )
+        FakeClient = type("FakeClient", (), {"__init__": init, "view_api": lambda self, **kwargs: space_api})
+        with patch("gradio_client.Client", FakeClient):
+            space_tool = Tool.from_space(
+                "user/space", name="space_tool", description="A Space", api_name="/predict", token="hf_xxx"
+            )
+        assert received == {"src": "user/space", token_argument: "hf_xxx"}
+        assert space_tool.inputs["prompt"]["type"] == "string"
