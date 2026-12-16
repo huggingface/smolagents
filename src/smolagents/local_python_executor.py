@@ -607,12 +607,19 @@ def evaluate_class_def(
             class_dict[stmt.name] = evaluate_ast(stmt, state, static_tools, custom_tools, authorized_imports)
         elif isinstance(stmt, ast.AnnAssign):
             if stmt.value:
-                value = evaluate_ast(stmt.value, state, static_tools, custom_tools, authorized_imports)
+                # RHS (and annotation) resolve in the class namespace merged over the outer state,
+                # matching native Python class-body semantics. A copy is passed so bindings made
+                # while evaluating (e.g. walrus) cannot leak back into the outer state.
+                value = evaluate_ast(
+                    stmt.value, {**state, **class_dict}, static_tools, custom_tools, authorized_imports
+                )
             target = stmt.target
             # Handle target types for annotation
             if isinstance(target, ast.Name):
                 # Simple variable annotation like "x: int"
-                annotation = evaluate_ast(stmt.annotation, state, static_tools, custom_tools, authorized_imports)
+                annotation = evaluate_ast(
+                    stmt.annotation, {**state, **class_dict}, static_tools, custom_tools, authorized_imports
+                )
                 class_dict.setdefault("__annotations__", {})[target.id] = annotation
                 # Assign value if provided
                 if stmt.value:
@@ -633,7 +640,11 @@ def evaluate_class_def(
             else:
                 raise InterpreterError(f"Unsupported AnnAssign target in class body: {type(target).__name__}")
         elif isinstance(stmt, ast.Assign):
-            value = evaluate_ast(stmt.value, state, static_tools, custom_tools, authorized_imports)
+            # RHS resolves in the class namespace merged over the outer state (class
+            # bindings shadow outer names, as in native Python), evaluated against a
+            # copy so evaluate_ast's mutations (operations counter is shared by
+            # reference; walrus/new bindings are not) cannot leak into outer state.
+            value = evaluate_ast(stmt.value, {**state, **class_dict}, static_tools, custom_tools, authorized_imports)
             for target in stmt.targets:
                 _assign_class_target(target, value)
         elif isinstance(stmt, ast.Pass):

@@ -270,6 +270,34 @@ test_func(**None)
         assert state["TestClass"].upper == 7
         assert state["table"] == {"value": 7}
 
+    def test_evaluate_class_def_assign_rhs_reads_class_namespace(self):
+        """
+        Test that Assign/AnnAssign RHS expressions in a class body resolve names
+        from the class namespace merged over the outer state (matching native
+        Python), without leaking class bindings into the outer state.
+        """
+        code = dedent("""
+        a = 100
+        class TestClass:
+            a = 1
+            b = a + 1
+            c, d = a, b
+            e: int = b + 10
+            table = {"value": b}
+            table["value"] = c + d
+        result = (TestClass.a, TestClass.b, TestClass.c, TestClass.d, TestClass.e, TestClass.table["value"])
+        """)
+
+        state = {}
+        result, _ = evaluate_python_code(code, BASE_PYTHON_TOOLS, state=state)
+
+        # Native Python: class-body `a` shadows outer `a` throughout the body.
+        assert result == (1, 2, 1, 2, 12, 3)
+        assert state["a"] == 100
+        assert "b" not in state
+        assert "c" not in state
+        assert "table" not in state
+
     def test_evaluate_constant(self):
         code = "x = 3"
         state = {}
