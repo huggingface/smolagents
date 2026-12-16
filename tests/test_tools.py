@@ -1066,3 +1066,23 @@ def test_validate_tool_arguments_nullable(scenario, type_hint, default, input_va
     else:
         # Should not raise any exception
         validate_tool_arguments(test_tool, input_dict)
+
+
+def test_tool_from_langchain_preserves_parameter_descriptions():
+    class DummyLangChainTool:
+        name = "SearchTool"
+        description = "Searches documents"
+        args = {
+            "query": {"title": "Query", "type": "string", "description": "The search query"},
+            "limit": {"title": "Limit", "type": "integer"},
+        }
+
+        def run(self, tool_input):
+            return tool_input
+
+    lc_tool = DummyLangChainTool()
+    wrapped = Tool.from_langchain(lc_tool)
+    assert wrapped.inputs["query"]["description"] == "The search query"
+    assert wrapped.inputs["limit"]["description"] == ""
+    assert "title" not in wrapped.inputs["query"]
+    assert "title" in lc_tool.args["query"]
