@@ -655,7 +655,9 @@ class Tool(BaseTool):
             ):
                 self.name = name
                 self.description = description
-                self.client = Client(space_id, hf_token=token)
+                # gradio_client 2.0 renamed the `hf_token` argument to `token`: pass the one the installed version accepts
+                token_argument = "token" if "token" in inspect.signature(Client.__init__).parameters else "hf_token"
+                self.client = Client(space_id, **{token_argument: token})
                 space_api = self.client.view_api(return_format="dict", print_info=False)
                 assert isinstance(space_api, dict)
                 space_description = space_api["named_endpoints"]
