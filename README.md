@@ -205,6 +205,8 @@ smolagent "Plan a trip to Tokyo, Kyoto and Osaka between Mar 28 and Apr 7."  --m
 smolagent
 ```
 
+You can also run the same CLI with `python -m smolagents`.
+
 Interactive mode guides you through:
 - Agent type selection (CodeAgent vs ToolCallingAgent)  
 - Tool selection from available toolbox

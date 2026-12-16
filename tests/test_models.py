@@ -731,6 +731,45 @@ class TestLiteLLMRouterModel:
             assert result.token_usage is None
 
 
+class TestRateLimitErrorClassification:
+    @pytest.mark.parametrize(
+        "message,expected",
+        [
+            ("Error code: 429 - Rate limit exceeded", True),
+            ("429 RESOURCE_EXHAUSTED: Quota exceeded for metric generate requests per minute", True),
+            ("Error code: 429 - {'error': {'type': 'insufficient_quota'}}", False),
+        ],
+    )
+    def test_classification(self, message, expected):
+        from smolagents.models import is_rate_limit_error
+
+        assert is_rate_limit_error(Exception(message)) is expected
+
+    def test_insufficient_quota_stops_after_first_call(self):
+        import httpx
+        import openai
+
+        body = {
+            "error": {
+                "message": "You exceeded your current quota, please check your plan and billing details.",
+                "type": "insufficient_quota",
+                "param": None,
+                "code": "insufficient_quota",
+            }
+        }
+        request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        response = httpx.Response(429, request=request, json=body)
+        quota_error = openai.RateLimitError(f"Error code: 429 - {body}", response=response, body=body["error"])
+
+        with patch("openai.OpenAI"), patch("smolagents.models.RETRY_WAIT", 0):
+            model = OpenAIModel(model_id="gpt-4o-mini", api_key="test-key")
+        with patch.object(model.client.chat.completions, "create", side_effect=quota_error) as create:
+            with pytest.raises(openai.RateLimitError):
+                model.generate([ChatMessage(role=MessageRole.USER, content="Hello")])
+
+        assert create.call_count == 1
+
+
 class TestOpenAIModel:
     def test_client_kwargs_passed_correctly(self):
         model_id = "gpt-3.5-turbo"
@@ -908,6 +947,37 @@ class TestApiModelStreamTokenUsage:
         planning_step = list(agent._generate_planning_step("Do it", is_first_step=True, step=1))[-1]
 
         assert planning_step.token_usage == TokenUsage(input_tokens=100, output_tokens=3)
+
+
+class TestProviderResponseErrors:
+    @pytest.mark.parametrize("model_class", [OpenAIModel, InferenceClientModel])
+    def test_error_payload_includes_provider_message(self, model_class):
+        model = model_class(model_id="test-model", api_key="test-key")
+        model.client = MagicMock()
+        response = SimpleNamespace(
+            error={"message": "Provider returned error: upstream overloaded", "code": 502}, choices=None
+        )
+        if model_class is InferenceClientModel:
+            model.client.chat_completion.return_value = response
+        else:
+            model.client.chat.completions.create.return_value = response
+
+        with pytest.raises(RuntimeError, match=r"Provider returned error: upstream overloaded \(code 502\)"):
+            model.generate([ChatMessage(role=MessageRole.USER, content="Hi")])
+
+    @pytest.mark.parametrize("model_class", [OpenAIModel, InferenceClientModel])
+    @pytest.mark.parametrize("choices", [None, []])
+    def test_empty_choices_raise_clear_error(self, model_class, choices):
+        model = model_class(model_id="test-model", api_key="test-key")
+        model.client = MagicMock()
+        response = SimpleNamespace(choices=choices)
+        if model_class is InferenceClientModel:
+            model.client.chat_completion.return_value = response
+        else:
+            model.client.chat.completions.create.return_value = response
+
+        with pytest.raises(RuntimeError, match="response contained no choices"):
+            model.generate([ChatMessage(role=MessageRole.USER, content="Hi")])
 
 
 class TestLlamaCppModel:
