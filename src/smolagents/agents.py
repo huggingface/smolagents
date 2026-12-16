@@ -396,7 +396,7 @@ class MultiStepAgent(ABC):
                 {
                     name: cls()
                     for name, cls in TOOL_MAPPING.items()
-                    if name != "python_interpreter" or self.__class__.__name__ == "ToolCallingAgent"
+                    if name != "python_interpreter" or isinstance(self, ToolCallingAgent)
                 }
             )
         self.tools.setdefault("final_answer", FinalAnswerTool())

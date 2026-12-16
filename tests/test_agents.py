@@ -559,6 +559,22 @@ class TestAgent:
         agent = ToolCallingAgent(tools=[], model=FakeCodeModel(), add_base_tools=True)
         assert len(agent.tools) == 4  # added final_answer tool + search + visit_webpage
 
+        # check that python_interpreter base tool gets added to ToolCallingAgent subclasses
+        class CustomToolCallingAgent(ToolCallingAgent):
+            pass
+
+        subclass_agent = CustomToolCallingAgent(tools=[], model=FakeCodeModel(), add_base_tools=True)
+        assert "python_interpreter" in subclass_agent.tools
+        assert set(subclass_agent.tools) == set(agent.tools)
+
+        # check that python_interpreter base tool does not get added to CodeAgent subclasses
+        class CustomCodeAgent(CodeAgent):
+            pass
+
+        code_subclass_agent = CustomCodeAgent(tools=[], model=FakeCodeModel(), add_base_tools=True)
+        assert "python_interpreter" not in code_subclass_agent.tools
+        assert len(code_subclass_agent.tools) == 3
+
     def test_function_persistence_across_steps(self):
         agent = CodeAgent(
             tools=[],
