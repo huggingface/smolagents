@@ -641,6 +641,17 @@ simple_set = {
         result, _ = evaluate_python_code(code, {}, state={})
         assert result == 5
 
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "(lambda x: x)(1, 2)",
+            "list(map(lambda x: x, [1, 2], [3, 4]))",
+        ],
+    )
+    def test_lambda_rejects_extra_positional_arguments(self, code):
+        with pytest.raises(InterpreterError, match="lambda takes 1 positional arguments but 2 were given"):
+            evaluate_python_code(code, BASE_PYTHON_TOOLS, state={})
+
     def test_lambda_default_arguments(self):
         code = "f = lambda a, b=2: a + b\nresult = f(1)"
         result, _ = evaluate_python_code(code, {}, state={})

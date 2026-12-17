@@ -435,6 +435,9 @@ def evaluate_lambda(
     kwarg_name = arguments.kwarg.arg if arguments.kwarg else None
 
     def lambda_func(*values: Any, **kwargs: Any) -> Any:
+        if vararg_name is None and len(values) > len(positional):
+            raise InterpreterError(f"lambda takes {len(positional)} positional arguments but {len(values)} were given")
+
         new_state = state.copy()
         extra_kwargs = dict(kwargs)
         # A parameter is a local name, so its default must shadow any outer value.
