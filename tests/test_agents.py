@@ -2074,6 +2074,11 @@ class TestToolCallingAgent:
         if test_case["expected_error"]:
             with pytest.raises(test_case["expected_error"]):
                 list(agent.process_tool_calls(chat_message, memory_step))
+            if test_case["tool_calls"]:
+                assert memory_step.tool_calls == [
+                    ToolCall(name=tool_call.function.name, arguments=tool_call.function.arguments, id=tool_call.id)
+                    for tool_call in test_case["tool_calls"]
+                ]
         else:
             final_outputs = list(agent.process_tool_calls(chat_message, memory_step))
             assert memory_step.model_output == ""
@@ -2087,6 +2092,67 @@ class TestToolCallingAgent:
                     ToolCall(name=tool_call.function.name, arguments=tool_call.function.arguments, id=tool_call.id)
                     for tool_call in test_case["tool_calls"]
                 ]
+
+    @pytest.mark.parametrize(
+        "tool_calls,expected_error",
+        [
+            (
+                [
+                    ChatMessageToolCall(
+                        function=ChatMessageToolCallFunction(name="test_tool", arguments={"input": "ok"}),
+                        id="c1",
+                        type="function",
+                    ),
+                    ChatMessageToolCall(
+                        function=ChatMessageToolCallFunction(name="failing_tool", arguments={"arg": "boom"}),
+                        id="c2",
+                        type="function",
+                    ),
+                ],
+                AgentToolExecutionError,
+            ),
+            (
+                [
+                    ChatMessageToolCall(
+                        function=ChatMessageToolCallFunction(name="no_such_tool", arguments={}),
+                        id="c1",
+                        type="function",
+                    ),
+                ],
+                AgentToolExecutionError,
+            ),
+            (
+                [
+                    ChatMessageToolCall(
+                        function=ChatMessageToolCallFunction(name="test_tool", arguments={}),
+                        id="c1",
+                        type="function",
+                    ),
+                ],
+                AgentToolCallError,
+            ),
+        ],
+    )
+    def test_process_tool_calls_preserves_memory_on_error(self, tool_calls, expected_error, test_tool):
+        @tool
+        def failing_tool(arg: str) -> str:
+            """A tool that always raises.
+
+            Args:
+                arg: Unused argument.
+            """
+            raise ValueError(f"failed: {arg}")
+
+        agent = ToolCallingAgent(tools=[test_tool, failing_tool], model=MagicMock())
+        chat_message = ChatMessage(role=MessageRole.ASSISTANT, content="", tool_calls=tool_calls)
+        memory_step = ActionStep(step_number=1, timing="mock_timing", model_output="")
+
+        with pytest.raises(expected_error):
+            list(agent.process_tool_calls(chat_message, memory_step))
+
+        assert memory_step.tool_calls == [
+            ToolCall(name=tc.function.name, arguments=tc.function.arguments, id=tc.id) for tc in tool_calls
+        ]
 
 
 class TestCodeAgent:
