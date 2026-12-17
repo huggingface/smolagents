@@ -1415,6 +1415,8 @@ class ToolCallingAgent(MultiStepAgent):
                 tool_call=tool_call,
             )
 
+        memory_step.tool_calls = [parallel_calls[k] for k in sorted(parallel_calls.keys())]
+
         # Process tool calls in parallel
         outputs = {}
         if len(parallel_calls) == 1:
@@ -1435,7 +1437,6 @@ class ToolCallingAgent(MultiStepAgent):
                     outputs[tool_output.id] = tool_output
                     yield tool_output
 
-        memory_step.tool_calls = [parallel_calls[k] for k in sorted(parallel_calls.keys())]
         memory_step.observations = memory_step.observations or ""
         for tool_output in [outputs[k] for k in sorted(outputs.keys())]:
             memory_step.observations += tool_output.observation + "\n"

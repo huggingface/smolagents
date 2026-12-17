@@ -141,7 +141,9 @@ class ActionStep(MemoryStep):
                 + str(self.error)
                 + "\nNow let's retry: take care not to repeat previous errors! If you have retried several times, try a completely different approach.\n"
             )
-            message_content = f"Call id: {self.tool_calls[0].id}\n" if self.tool_calls else ""
+            message_content = (
+                f"Call id: {self.tool_calls[0].id}\n" if self.tool_calls and len(self.tool_calls) == 1 else ""
+            )
             message_content += error_message
             messages.append(
                 ChatMessage(role=MessageRole.TOOL_RESPONSE, content=[{"type": "text", "text": message_content}])
