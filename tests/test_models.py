@@ -15,11 +15,13 @@
 import json
 import sys
 from contextlib import ExitStack
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from huggingface_hub import ChatCompletionOutputMessage
 
+from smolagents.agents import CodeAgent
 from smolagents.default_tools import FinalAnswerTool
 from smolagents.models import (
     AmazonBedrockModel,
@@ -29,11 +31,15 @@ from smolagents.models import (
     InferenceClientModel,
     LiteLLMModel,
     LiteLLMRouterModel,
+    LlamaCppModel,
     MessageRole,
     MLXModel,
     Model,
+    NvidiaModel,
     OpenAIModel,
     TransformersModel,
+    VLLMModel,
+    agglomerate_stream_deltas,
     get_clean_message_list,
     get_tool_call_from_text,
     get_tool_json_schema,
@@ -41,6 +47,7 @@ from smolagents.models import (
     remove_content_after_stop_sequences,
     supports_stop_parameter,
 )
+from smolagents.monitoring import TokenUsage
 from smolagents.tools import tool
 
 from .utils.markers import require_run_all
@@ -76,6 +83,34 @@ class TestModel:
         assert "max_tokens" not in completion_kwargs
         assert completion_kwargs["temperature"] == 0.7
         assert completion_kwargs["top_p"] == 0.8
+
+    def test_openai_flatten_messages_as_text_survives_serialization_round_trip(self):
+        with patch.object(OpenAIModel, "create_client"):
+            model = OpenAIModel(model_id="local-model", flatten_messages_as_text=True)
+            restored = OpenAIModel.from_dict(json.loads(json.dumps(model.to_dict())))
+
+        messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hello"}])]
+        for candidate in (model, restored):
+            response = MagicMock()
+            response.choices[0].message.role = "assistant"
+            response.choices[0].message.content = "OK"
+            response.choices[0].message.tool_calls = None
+            response.usage = None
+            candidate.client.chat.completions.create.return_value = response
+
+            candidate.generate(messages)
+
+            assert candidate.client.chat.completions.create.call_args.kwargs["messages"][0]["content"] == "Hello"
+
+    def test_hard_coded_flattening_is_not_passed_twice_from_dict(self):
+        class HardCodedFlattenModel(Model):
+            def __init__(self, model_id, **kwargs):
+                super().__init__(model_id=model_id, flatten_messages_as_text=True, **kwargs)
+
+        model = HardCodedFlattenModel(model_id="test-model")
+        assert model.to_dict()["flatten_messages_as_text"] is True
+        restored = HardCodedFlattenModel.from_dict(model.to_dict())
+        assert restored.flatten_messages_as_text is True
 
     def test_agglomerate_stream_deltas(self):
         from smolagents.models import (
@@ -243,6 +278,38 @@ class TestModel:
         assert isinstance(message2.role, MessageRole)
         assert message2.role == MessageRole.ASSISTANT
 
+    def test_get_clean_message_list_merges_consecutive_string_messages(self):
+        messages = [
+            {"role": "system", "content": "Start with FOO"},
+            {"role": "system", "content": "End with BAR"},
+            {"role": "user", "content": "Just say '.'"},
+        ]
+
+        assert get_clean_message_list(messages) == [
+            {"role": MessageRole.SYSTEM, "content": "Start with FOO\nEnd with BAR"},
+            {"role": MessageRole.USER, "content": "Just say '.'"},
+        ]
+
+    def test_get_clean_message_list_flattens_consecutive_string_messages(self):
+        messages = [
+            {"role": "system", "content": "Start with FOO"},
+            {"role": "system", "content": "End with BAR"},
+        ]
+
+        assert get_clean_message_list(messages, flatten_messages_as_text=True) == [
+            {"role": MessageRole.SYSTEM, "content": "Start with FOO\nEnd with BAR"},
+        ]
+
+    def test_get_clean_message_list_merges_string_with_text_blocks(self):
+        messages = [
+            {"role": "system", "content": "Start with FOO"},
+            {"role": "system", "content": [{"type": "text", "text": "End with BAR"}]},
+        ]
+
+        assert get_clean_message_list(messages) == [
+            {"role": MessageRole.SYSTEM, "content": [{"type": "text", "text": "Start with FOO\nEnd with BAR"}]},
+        ]
+
     @pytest.mark.skipif(not sys.platform.startswith("darwin"), reason="requires macOS")
     def test_get_mlx_message_no_tool(self):
         model = MLXModel(model_id="HuggingFaceTB/SmolLM2-135M-Instruct", max_tokens=10)
@@ -328,6 +395,34 @@ class TestModel:
 
 
 class TestInferenceClientModel:
+    def test_base_url_keeps_the_caller_model_and_leaves_the_client_its_base_url(self):
+        """`InferenceClient` refuses `model` with `base_url`, so the model goes per request (#3230)."""
+        model = InferenceClientModel(model_id="mlx-community/Llama-3.2-3B", base_url="http://127.0.0.1:8080/v1")
+
+        assert model.client_kwargs["base_url"] == "http://127.0.0.1:8080/v1"
+        assert "model" not in model.client_kwargs
+        assert model.per_request_model is True
+
+    def test_a_base_url_model_reaches_the_server_with_the_callers_model_id(self):
+        """Without it the client sends its "dummy" placeholder and a local server answers 404 (#3230)."""
+        model = InferenceClientModel(model_id="mlx-community/Llama-3.2-3B", base_url="http://127.0.0.1:8080/v1")
+        model.client = MagicMock()
+        response = model.client.chat_completion.return_value
+        response.choices[0].message = ChatCompletionOutputMessage(role=MessageRole.ASSISTANT, content="ok")
+        response.usage = MagicMock(prompt_tokens=1, completion_tokens=1)
+
+        model([ChatMessage(role=MessageRole.USER, content="Test message")])
+
+        assert model.client.chat_completion.call_args.kwargs["model"] == "mlx-community/Llama-3.2-3B"
+
+    def test_a_model_without_a_base_url_still_gives_its_name_to_the_client(self):
+        """The Inferences Providers path is unchanged: the client keeps the model (#3230)."""
+        model = InferenceClientModel(model_id="Qwen/Qwen3-Next-80B-A3B-Thinking")
+
+        assert model.client_kwargs["model"] == "Qwen/Qwen3-Next-80B-A3B-Thinking"
+        assert "base_url" not in model.client_kwargs or model.client_kwargs["base_url"] is None
+        assert model.per_request_model is False
+
     def test_call_with_custom_role_conversions(self):
         custom_role_conversions = {MessageRole.USER: MessageRole.SYSTEM}
         model = InferenceClientModel(model_id="test-model", custom_role_conversions=custom_role_conversions)
@@ -366,6 +461,24 @@ class TestInferenceClientModel:
         model = InferenceClientModel(model_id="Qwen/Qwen2.5-Coder-32B-Instruct", max_tokens=10)
         messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hello!"}])]
         model(messages, stop_sequences=["great"])
+
+    def test_generate_when_usage_is_none(self):
+        """Test that InferenceClientModel.generate succeeds when endpoint omits usage metadata."""
+        model = InferenceClientModel(model_id="test-model", token="test-token")
+        model.client = MagicMock()
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.role = "assistant"
+        mock_response.choices[0].message.content = "Response without usage metadata"
+        mock_response.choices[0].message.tool_calls = None
+        mock_response.usage = None
+        model.client.chat_completion.return_value = mock_response
+
+        messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hello"}])]
+        result = model.generate(messages)
+
+        assert result.content == "Response without usage metadata"
+        assert result.token_usage is None
 
     @require_run_all
     def test_get_hfapi_message_no_tool_external_provider(self):
@@ -517,6 +630,146 @@ class TestLiteLLMRouterModel:
             assert mock_router.call_args.kwargs["routing_strategy"] == "simple-shuffle"
             assert router_model.client == mock_router.return_value
 
+    @pytest.fixture
+    def vllm_model_list(self):
+        return [
+            {
+                "model_name": "vllm-group",
+                "litellm_params": {
+                    "model": "openai/my-model",
+                    "api_base": "http://10.0.0.5:8000/v1",
+                    "api_key": "sk-deployment",
+                },
+            }
+        ]
+
+    @pytest.fixture
+    def mock_litellm_completion_response(self):
+        import litellm
+
+        return litellm.ModelResponse(
+            choices=[{"message": {"role": "assistant", "content": "hi"}}],
+            usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        )
+
+    @pytest.fixture
+    def mock_litellm_completion_stream_response(self):
+        from litellm.types.utils import ModelResponseStream, StreamingChoices, Usage
+
+        return iter(
+            [
+                ModelResponseStream(
+                    id="chatcmpl-test",
+                    created=0,
+                    choices=[StreamingChoices(index=0, delta={"role": "assistant", "content": "hi"})],
+                ),
+                ModelResponseStream(
+                    id="chatcmpl-test",
+                    created=0,
+                    choices=[StreamingChoices(index=0, delta={}, finish_reason="stop")],
+                    usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+                ),
+            ]
+        )
+
+    def test_generate_uses_deployment_credentials(self, vllm_model_list, mock_litellm_completion_response):
+        """Unset model-level api_base/api_key must not override the credentials of each deployment."""
+        messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "hi"}])]
+        model = LiteLLMRouterModel(model_id="vllm-group", model_list=vllm_model_list)
+
+        with patch("litellm.completion", return_value=mock_litellm_completion_response) as completion:
+            model.generate(messages)
+
+        assert completion.call_args.kwargs["api_base"] == "http://10.0.0.5:8000/v1"
+        assert completion.call_args.kwargs["api_key"] == "sk-deployment"
+
+    def test_generate_stream_uses_deployment_credentials(
+        self, vllm_model_list, mock_litellm_completion_stream_response
+    ):
+        """Unset model-level api_base/api_key must not override the credentials of each deployment."""
+        messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "hi"}])]
+        model = LiteLLMRouterModel(model_id="vllm-group", model_list=vllm_model_list)
+
+        with patch("litellm.completion", return_value=mock_litellm_completion_stream_response) as completion:
+            deltas = list(model.generate_stream(messages))
+
+        assert [delta.content for delta in deltas if delta.content] == ["hi"]
+        assert completion.call_args.kwargs["api_base"] == "http://10.0.0.5:8000/v1"
+        assert completion.call_args.kwargs["api_key"] == "sk-deployment"
+
+    def test_explicit_credentials_override_deployments(self, vllm_model_list, mock_litellm_completion_response):
+        """Explicit model-level api_base/api_key must still override every deployment's credentials."""
+        messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "hi"}])]
+        model = LiteLLMRouterModel(
+            model_id="vllm-group",
+            model_list=vllm_model_list,
+            api_base="http://10.0.0.9:9000/v1",
+            api_key="sk-router-override",
+        )
+
+        with patch("litellm.completion", return_value=mock_litellm_completion_response) as completion:
+            model.generate(messages)
+
+        assert completion.call_args.kwargs["api_base"] == "http://10.0.0.9:9000/v1"
+        assert completion.call_args.kwargs["api_key"] == "sk-router-override"
+
+    def test_generate_when_usage_is_none(self):
+        """Test that LiteLLMModel.generate succeeds when endpoint omits usage metadata."""
+        pytest.importorskip("litellm")
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.role = "assistant"
+        mock_response.choices[0].message.content = "Response without usage metadata"
+        mock_response.choices[0].message.tool_calls = None
+        mock_response.usage = None
+
+        with patch("litellm.completion", return_value=mock_response):
+            model = LiteLLMModel(model_id="gpt-4o-mini")
+            messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hello"}])]
+            result = model.generate(messages)
+
+            assert result.content == "Response without usage metadata"
+            assert result.token_usage is None
+
+
+class TestRateLimitErrorClassification:
+    @pytest.mark.parametrize(
+        "message,expected",
+        [
+            ("Error code: 429 - Rate limit exceeded", True),
+            ("429 RESOURCE_EXHAUSTED: Quota exceeded for metric generate requests per minute", True),
+            ("Error code: 429 - {'error': {'type': 'insufficient_quota'}}", False),
+        ],
+    )
+    def test_classification(self, message, expected):
+        from smolagents.models import is_rate_limit_error
+
+        assert is_rate_limit_error(Exception(message)) is expected
+
+    def test_insufficient_quota_stops_after_first_call(self):
+        import httpx
+        import openai
+
+        body = {
+            "error": {
+                "message": "You exceeded your current quota, please check your plan and billing details.",
+                "type": "insufficient_quota",
+                "param": None,
+                "code": "insufficient_quota",
+            }
+        }
+        request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        response = httpx.Response(429, request=request, json=body)
+        quota_error = openai.RateLimitError(f"Error code: 429 - {body}", response=response, body=body["error"])
+
+        with patch("openai.OpenAI"), patch("smolagents.models.RETRY_WAIT", 0):
+            model = OpenAIModel(model_id="gpt-4o-mini", api_key="test-key")
+        with patch.object(model.client.chat.completions, "create", side_effect=quota_error) as create:
+            with pytest.raises(openai.RateLimitError):
+                model.generate([ChatMessage(role=MessageRole.USER, content="Hello")])
+
+        assert create.call_count == 1
+
 
 class TestOpenAIModel:
     def test_client_kwargs_passed_correctly(self):
@@ -590,6 +843,361 @@ class TestOpenAIModel:
             assert "<STOP>" not in result.content
             assert "and this should be removed" not in result.content
 
+    def test_generate_when_usage_is_none(self):
+        """Test that OpenAIModel.generate succeeds when endpoint omits usage information."""
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.role = "assistant"
+        mock_response.choices[0].message.content = "Response without usage metadata"
+        mock_response.choices[0].message.tool_calls = None
+        mock_response.usage = None
+
+        with patch("openai.OpenAI") as MockOpenAI:
+            mock_client = MagicMock()
+            MockOpenAI.return_value = mock_client
+            mock_client.chat.completions.create.return_value = mock_response
+
+            model = OpenAIModel(model_id="gpt-4o-mini")
+            messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hello"}])]
+            result = model.generate(messages)
+
+            assert result.content == "Response without usage metadata"
+            assert result.token_usage is None
+
+
+def make_stream_chunk(content=None, finish_reason=None, usage=None, with_choice=True):
+    """Build an OpenAI-style chat completion chunk."""
+    usage = SimpleNamespace(prompt_tokens=usage[0], completion_tokens=usage[1]) if usage else None
+    choices = []
+    if with_choice:
+        delta = SimpleNamespace(content=content, tool_calls=None)
+        choices = [SimpleNamespace(delta=delta, finish_reason=finish_reason)]
+    return SimpleNamespace(choices=choices, usage=usage)
+
+
+class TestApiModelStreamTokenUsage:
+    """Streamed usage is a total for the whole request, however many chunks carry it."""
+
+    @staticmethod
+    def make_model(model_class, chunks):
+        model = model_class(model_id="test-model", api_key="test-key")
+        model.client = MagicMock()
+        if model_class is LiteLLMModel:
+            model.client.completion.return_value = iter(chunks)
+        else:
+            model.client.chat.completions.create.return_value = iter(chunks)
+        return model
+
+    @pytest.mark.parametrize("model_class", [OpenAIModel, LiteLLMModel, InferenceClientModel])
+    @pytest.mark.parametrize(
+        "chunks",
+        [
+            pytest.param(
+                [
+                    make_stream_chunk("Hello", usage=(100, 1)),
+                    make_stream_chunk(" there", usage=(100, 2)),
+                    make_stream_chunk("!", usage=(100, 3)),
+                    make_stream_chunk(finish_reason="stop", usage=(100, 3)),
+                ],
+                id="usage_on_every_chunk",
+            ),
+            pytest.param(
+                [
+                    make_stream_chunk("Hello"),
+                    make_stream_chunk(" there"),
+                    make_stream_chunk("!", finish_reason="stop"),
+                    make_stream_chunk(usage=(100, 3), with_choice=False),
+                ],
+                id="usage_on_final_chunk_only",
+            ),
+        ],
+    )
+    def test_generate_stream_reports_request_usage_once(self, model_class, chunks):
+        model = self.make_model(model_class, chunks)
+        messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hi"}])]
+
+        deltas = list(model.generate_stream(messages))
+
+        assert [delta.token_usage for delta in deltas if delta.token_usage] == [
+            TokenUsage(input_tokens=100, output_tokens=3)
+        ]
+        message = agglomerate_stream_deltas(deltas)
+        assert message.content == "Hello there!"
+        assert message.token_usage == TokenUsage(input_tokens=100, output_tokens=3)
+
+    @pytest.mark.parametrize("model_class", [OpenAIModel, LiteLLMModel, InferenceClientModel])
+    def test_generate_stream_without_usage(self, model_class):
+        model = self.make_model(model_class, [make_stream_chunk("Hello", finish_reason="stop")])
+        messages = [ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hi"}])]
+
+        deltas = list(model.generate_stream(messages))
+
+        assert all(delta.token_usage is None for delta in deltas)
+
+    @pytest.mark.parametrize("model_class", [OpenAIModel, LiteLLMModel, InferenceClientModel])
+    def test_streamed_planning_step_records_request_usage(self, model_class):
+        chunks = [
+            make_stream_chunk("Plan", usage=(100, 1)),
+            make_stream_chunk(": step 1", usage=(100, 3)),
+            make_stream_chunk(finish_reason="stop", usage=(100, 3)),
+        ]
+        agent = CodeAgent(
+            tools=[], model=self.make_model(model_class, chunks), stream_outputs=True, planning_interval=1
+        )
+
+        planning_step = list(agent._generate_planning_step("Do it", is_first_step=True, step=1))[-1]
+
+        assert planning_step.token_usage == TokenUsage(input_tokens=100, output_tokens=3)
+
+
+class TestProviderResponseErrors:
+    @pytest.mark.parametrize("model_class", [OpenAIModel, InferenceClientModel])
+    def test_error_payload_includes_provider_message(self, model_class):
+        model = model_class(model_id="test-model", api_key="test-key")
+        model.client = MagicMock()
+        response = SimpleNamespace(
+            error={"message": "Provider returned error: upstream overloaded", "code": 502}, choices=None
+        )
+        if model_class is InferenceClientModel:
+            model.client.chat_completion.return_value = response
+        else:
+            model.client.chat.completions.create.return_value = response
+
+        with pytest.raises(RuntimeError, match=r"Provider returned error: upstream overloaded \(code 502\)"):
+            model.generate([ChatMessage(role=MessageRole.USER, content="Hi")])
+
+    @pytest.mark.parametrize("model_class", [OpenAIModel, InferenceClientModel])
+    @pytest.mark.parametrize("choices", [None, []])
+    def test_empty_choices_raise_clear_error(self, model_class, choices):
+        model = model_class(model_id="test-model", api_key="test-key")
+        model.client = MagicMock()
+        response = SimpleNamespace(choices=choices)
+        if model_class is InferenceClientModel:
+            model.client.chat_completion.return_value = response
+        else:
+            model.client.chat.completions.create.return_value = response
+
+        with pytest.raises(RuntimeError, match="response contained no choices"):
+            model.generate([ChatMessage(role=MessageRole.USER, content="Hi")])
+
+
+class TestLlamaCppModel:
+    @pytest.mark.parametrize("openai_api_key", [None, "personal-openai-key"])
+    def test_default_client_does_not_use_openai_environment_credentials(self, monkeypatch, openai_api_key):
+        if openai_api_key is None:
+            monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("OPENAI_API_KEY", openai_api_key)
+
+        with patch("openai.OpenAI") as MockOpenAI:
+            model = LlamaCppModel(model_id="ggml-org/gpt-oss-20b-GGUF:MXFP4")
+
+        MockOpenAI.assert_called_once_with(
+            base_url="http://127.0.0.1:9931/v1",
+            api_key="no-key-required",
+            organization=None,
+            project=None,
+        )
+        assert model.client == MockOpenAI.return_value
+
+    def test_explicit_endpoint_and_key_overrides(self):
+        with patch("openai.OpenAI") as MockOpenAI:
+            LlamaCppModel(
+                model_id="local-tool-model",
+                api_base="http://127.0.0.1:12345/v1",
+                api_key="local-test-key",
+                client_kwargs={"max_retries": 5},
+            )
+
+        MockOpenAI.assert_called_once_with(
+            base_url="http://127.0.0.1:12345/v1",
+            api_key="local-test-key",
+            organization=None,
+            project=None,
+            max_retries=5,
+        )
+
+    def test_generate_forwards_exact_model_id_tools_and_options(self):
+        model_id = "ggml-org/gpt-oss-20b-GGUF:MXFP4"
+
+        @tool
+        def lookup_order(order_id: str) -> str:
+            """Look up an order.
+
+            Args:
+                order_id: The order identifier to look up.
+            """
+            return f"Order {order_id} is ready."
+
+        mock_response = MagicMock()
+        mock_response.choices[0].message.role = "assistant"
+        mock_response.choices[0].message.content = "Order A-10042 is ready."
+        mock_response.choices[0].message.tool_calls = None
+        mock_response.usage.prompt_tokens = 10
+        mock_response.usage.completion_tokens = 5
+
+        with patch("openai.OpenAI"):
+            model = LlamaCppModel(model_id=model_id, temperature=0.2, max_tokens=128)
+            model.client.chat.completions.create.return_value = mock_response
+            result = model.generate(
+                [ChatMessage(role=MessageRole.USER, content="Look up order A-10042")],
+                tools_to_call_from=[lookup_order],
+                top_p=0.9,
+            )
+
+        completion_kwargs = model.client.chat.completions.create.call_args.kwargs
+        assert completion_kwargs["model"] == model_id
+        assert completion_kwargs["tools"] == [get_tool_json_schema(lookup_order)]
+        assert completion_kwargs["tool_choice"] == "required"
+        assert completion_kwargs["temperature"] == 0.2
+        assert completion_kwargs["max_tokens"] == 128
+        assert completion_kwargs["top_p"] == 0.9
+        assert result.content == "Order A-10042 is ready."
+
+    def test_public_import_and_serialization_round_trip(self):
+        from smolagents import LlamaCppModel as PublicLlamaCppModel
+        from smolagents.models import MODEL_REGISTRY
+
+        assert PublicLlamaCppModel is LlamaCppModel
+        assert MODEL_REGISTRY["LlamaCppModel"] is LlamaCppModel
+
+        with patch("openai.OpenAI"):
+            model = LlamaCppModel(
+                model_id="organization/model-alias:Q4_K_M",
+                api_base="http://127.0.0.1:12345/v1",
+                api_key="local-test-key",
+                temperature=0.3,
+            )
+            serialized = model.to_dict()
+            restored = MODEL_REGISTRY["LlamaCppModel"].from_dict(serialized)
+
+        assert serialized == {
+            "model_id": "organization/model-alias:Q4_K_M",
+            "api_base": "http://127.0.0.1:12345/v1",
+            "temperature": 0.3,
+        }
+        assert "api_key" not in serialized
+        assert restored.model_id == model.model_id
+        assert restored.api_base == model.api_base
+        assert restored.kwargs == model.kwargs
+        assert restored.client_kwargs["api_key"] == "no-key-required"
+
+
+class TestNvidiaModel:
+    @pytest.mark.parametrize("openai_api_key", [None, "personal-openai-key"])
+    def test_default_client_uses_nvidia_endpoint_and_environment_key(self, monkeypatch, openai_api_key):
+        if openai_api_key is None:
+            monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("OPENAI_API_KEY", openai_api_key)
+        monkeypatch.setenv("NVIDIA_API_KEY", "nvidia-test-key")
+
+        with patch("openai.OpenAI") as MockOpenAI:
+            model = NvidiaModel(model_id="nvidia/nemotron-3.5-super-vl-120b-a12b")
+
+        MockOpenAI.assert_called_once_with(
+            base_url="https://integrate.api.nvidia.com/v1",
+            api_key="nvidia-test-key",
+            organization=None,
+            project=None,
+        )
+        assert model.client == MockOpenAI.return_value
+
+    def test_missing_nvidia_key_does_not_fall_back_to_openai_key(self, monkeypatch):
+        monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+        monkeypatch.setenv("OPENAI_API_KEY", "personal-openai-key")
+
+        with patch("openai.OpenAI") as MockOpenAI:
+            NvidiaModel(model_id="nvidia/nemotron-3.5-super-vl-120b-a12b")
+
+        assert MockOpenAI.call_args.kwargs["api_key"] == "no-key-required"
+
+    def test_explicit_endpoint_and_key_overrides(self, monkeypatch):
+        monkeypatch.setenv("NVIDIA_API_KEY", "nvidia-env-key")
+
+        with patch("openai.OpenAI") as MockOpenAI:
+            NvidiaModel(
+                model_id="nvidia/nemotron-3.5-super-vl-120b-a12b",
+                api_base="http://127.0.0.1:8000/v1",
+                api_key="nvidia-explicit-key",
+                client_kwargs={"max_retries": 5},
+            )
+
+        MockOpenAI.assert_called_once_with(
+            base_url="http://127.0.0.1:8000/v1",
+            api_key="nvidia-explicit-key",
+            organization=None,
+            project=None,
+            max_retries=5,
+        )
+
+    def test_generate_forwards_exact_model_id_tools_and_options(self):
+        model_id = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+
+        @tool
+        def lookup_order(order_id: str) -> str:
+            """Look up an order.
+
+            Args:
+                order_id: The order identifier to look up.
+            """
+            return f"Order {order_id} is ready."
+
+        mock_response = MagicMock()
+        mock_response.choices[0].message.role = "assistant"
+        mock_response.choices[0].message.content = "Order A-10042 is ready."
+        mock_response.choices[0].message.tool_calls = None
+        mock_response.usage.prompt_tokens = 10
+        mock_response.usage.completion_tokens = 5
+
+        with patch("openai.OpenAI"):
+            model = NvidiaModel(model_id=model_id, api_key="nvidia-test-key", temperature=0.2, max_tokens=128)
+            model.client.chat.completions.create.return_value = mock_response
+            result = model.generate(
+                [ChatMessage(role=MessageRole.USER, content="Look up order A-10042")],
+                tools_to_call_from=[lookup_order],
+                top_p=0.9,
+            )
+
+        completion_kwargs = model.client.chat.completions.create.call_args.kwargs
+        assert completion_kwargs["model"] == model_id
+        assert completion_kwargs["tools"] == [get_tool_json_schema(lookup_order)]
+        assert completion_kwargs["tool_choice"] == "required"
+        assert completion_kwargs["temperature"] == 0.2
+        assert completion_kwargs["max_tokens"] == 128
+        assert completion_kwargs["top_p"] == 0.9
+        assert result.content == "Order A-10042 is ready."
+
+    def test_public_import_and_serialization_round_trip(self, monkeypatch):
+        from smolagents import NvidiaModel as PublicNvidiaModel
+        from smolagents.models import MODEL_REGISTRY
+
+        assert PublicNvidiaModel is NvidiaModel
+        assert MODEL_REGISTRY["NvidiaModel"] is NvidiaModel
+
+        monkeypatch.setenv("NVIDIA_API_KEY", "nvidia-env-key")
+        with patch("openai.OpenAI"):
+            model = NvidiaModel(
+                model_id="nvidia/nemotron-3.5-super-vl-120b-a12b",
+                api_base="http://127.0.0.1:8000/v1",
+                api_key="nvidia-explicit-key",
+                temperature=0.3,
+            )
+            serialized = model.to_dict()
+            restored = MODEL_REGISTRY["NvidiaModel"].from_dict(serialized)
+
+        assert serialized == {
+            "model_id": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "api_base": "http://127.0.0.1:8000/v1",
+            "temperature": 0.3,
+        }
+        assert "api_key" not in serialized
+        assert "nvidia-explicit-key" not in json.dumps(serialized)
+        assert restored.model_id == model.model_id
+        assert restored.api_base == model.api_base
+        assert restored.kwargs == model.kwargs
+        assert restored.client_kwargs["api_key"] == "nvidia-env-key"
+
 
 class TestAmazonBedrockModel:
     def test_client_for_bedrock(self):
@@ -601,6 +1209,101 @@ class TestAmazonBedrockModel:
             )
 
         assert model.client == MockBoto3.return_value
+
+    def get_bedrock_model(self, **kwargs):
+        return AmazonBedrockModel(
+            model_id="anthropic.claude-3-haiku-20240307-v1:0",
+            client=MagicMock(),
+            **kwargs,
+        )
+
+    def test_stop_sequences_sent_as_inference_config(self):
+        model = self.get_bedrock_model()
+        completion_kwargs = model._prepare_completion_kwargs(
+            messages=[{"role": "user", "content": [{"type": "text", "text": "Hi"}]}],
+            stop_sequences=["STOP"],
+        )
+        assert completion_kwargs["inferenceConfig"] == {"stopSequences": ["STOP"]}
+        assert "stop" not in completion_kwargs
+
+    def test_stop_sequences_preserve_configured_inference_config(self):
+        model = self.get_bedrock_model(inferenceConfig={"maxTokens": 100})
+        completion_kwargs = model._prepare_completion_kwargs(
+            messages=[{"role": "user", "content": [{"type": "text", "text": "Hi"}]}],
+            stop_sequences=["STOP"],
+        )
+        assert completion_kwargs["inferenceConfig"] == {"maxTokens": 100, "stopSequences": ["STOP"]}
+        # The model's own configured inferenceConfig must not gain stop sequences from a single call
+        assert model.kwargs["inferenceConfig"] == {"maxTokens": 100}
+
+    def test_no_stop_sequences_no_inference_config(self):
+        model = self.get_bedrock_model()
+        completion_kwargs = model._prepare_completion_kwargs(
+            messages=[{"role": "user", "content": [{"type": "text", "text": "Hi"}]}],
+        )
+        assert "inferenceConfig" not in completion_kwargs
+
+    def test_generate_passes_stop_sequences_to_converse(self):
+        model = self.get_bedrock_model()
+        model.client.converse.return_value = {
+            "output": {"message": {"role": "assistant", "content": [{"text": "Hello"}], "tool_calls": []}},
+            "usage": {"inputTokens": 1, "outputTokens": 1},
+        }
+        model.generate(
+            [{"role": "user", "content": [{"type": "text", "text": "Hi"}]}],
+            stop_sequences=["STOP"],
+        )
+        _, converse_kwargs = model.client.converse.call_args
+        assert converse_kwargs["inferenceConfig"] == {"stopSequences": ["STOP"]}
+
+    def test_generate_handles_missing_tool_calls(self):
+        """Test that generate() handles responses without tool_calls key (issue #1941)."""
+        model_id = "us.amazon.nova-pro-v1:0"
+
+        with patch("boto3.client"):
+            model = AmazonBedrockModel(model_id=model_id)
+
+        # Mock a text-only response (no tool_calls key in message)
+        mock_response = {
+            "output": {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"text": "Here is my response."}],
+                }
+            },
+            "usage": {"inputTokens": 10, "outputTokens": 20},
+        }
+        model.client.converse.return_value = mock_response
+
+        messages = [ChatMessage(role="user", content="Hello")]
+        result = model.generate(messages)
+
+        assert result.content == "Here is my response."
+        assert result.tool_calls is None
+
+    def test_generate_when_usage_is_none(self):
+        """Test that AmazonBedrockModel.generate succeeds when response omits usage."""
+        pytest.importorskip("boto3")
+        model_id = "us.amazon.nova-pro-v1:0"
+
+        with patch("boto3.client"):
+            model = AmazonBedrockModel(model_id=model_id)
+
+        mock_response = {
+            "output": {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"text": "Response without usage metadata"}],
+                }
+            },
+        }
+        model.client.converse.return_value = mock_response
+
+        messages = [ChatMessage(role="user", content="Hello")]
+        result = model.generate(messages)
+
+        assert result.content == "Response without usage metadata"
+        assert result.token_usage is None
 
 
 class TestAzureOpenAIModel:
@@ -681,6 +1384,139 @@ class TestTransformersModel:
             assert model.processor == mocks["transformers.AutoProcessor.from_pretrained"].return_value
             assert mocks["transformers.AutoProcessor.from_pretrained"].call_args.args == ("test-model",)
             assert mocks["transformers.AutoProcessor.from_pretrained"].call_args.kwargs == {"trust_remote_code": True}
+
+    @pytest.mark.parametrize("is_vlm", [True, False])
+    def test_init_pinned_revision_applies_to_tokenizer_and_processor(self, is_vlm):
+        model_kwargs = {
+            "revision": "abc123",
+            "code_revision": "def456",
+            "token": "hf_xxx",
+            "cache_dir": "/tmp/cache",
+            "subfolder": "weights",
+        }
+        expected_hub_kwargs = {
+            "trust_remote_code": True,
+            "revision": "abc123",
+            "code_revision": "def456",
+            "token": "hf_xxx",
+            "cache_dir": "/tmp/cache",
+        }
+        vlm_kwargs = {} if is_vlm else {"side_effect": ValueError("Unrecognized configuration class")}
+        with (
+            patch("transformers.AutoModelForImageTextToText.from_pretrained", **vlm_kwargs) as vlm_model,
+            patch("transformers.AutoModelForCausalLM.from_pretrained") as causal_model,
+            patch("transformers.AutoProcessor.from_pretrained") as processor,
+            patch("transformers.AutoTokenizer.from_pretrained") as tokenizer,
+        ):
+            TransformersModel(
+                model_id="test-model", device_map="cpu", trust_remote_code=True, model_kwargs=model_kwargs
+            )
+        loaded_model, loaded_preprocessor = (vlm_model, processor) if is_vlm else (causal_model, tokenizer)
+        # The model gets every model_kwarg, the tokenizer/processor only the Hub download settings (not subfolder)
+        assert loaded_model.call_args.kwargs["subfolder"] == "weights"
+        assert loaded_model.call_args.kwargs["revision"] == "abc123"
+        assert loaded_preprocessor.call_args.args == ("test-model",)
+        assert loaded_preprocessor.call_args.kwargs == expected_hub_kwargs
+
+    @staticmethod
+    def _make_mock_transformers_model(generate_fn):
+        from types import SimpleNamespace
+
+        from transformers import TextIteratorStreamer
+
+        prompt_tensor = SimpleNamespace(shape=(1, 4))
+        prompt_tensor.to = lambda device: prompt_tensor
+        tokenizer = SimpleNamespace(
+            apply_chat_template=lambda *args, **kwargs: prompt_tensor,
+            decode=lambda *args, **kwargs: "",
+        )
+        model = TransformersModel.__new__(TransformersModel)
+        model.flatten_messages_as_text = True
+        model.tool_name_key = "name"
+        model.tool_arguments_key = "arguments"
+        model.kwargs = {}
+        model.model_id = "test-model"
+        model._is_vlm = False
+        model.apply_chat_template_kwargs = {}
+        model.tokenizer = tokenizer
+        model.model = SimpleNamespace(device="cpu", generate=generate_fn)
+        model.streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
+        return model
+
+    def test_generate_stream_propagates_generation_error(self):
+        def failing_generate(**kwargs):
+            raise RuntimeError("CUDA out of memory")
+
+        model = self._make_mock_transformers_model(failing_generate)
+        deltas = []
+        with pytest.raises(RuntimeError, match="CUDA out of memory"):
+            for delta in model.generate_stream([{"role": "user", "content": "hi"}]):
+                deltas.append(delta)
+        assert deltas == []
+
+    def test_generate_stream_propagates_mid_stream_error(self):
+        def failing_mid_stream(streamer, **kwargs):
+            streamer.on_finalized_text("hello", stream_end=False)
+            raise RuntimeError("mid-stream failure")
+
+        model = self._make_mock_transformers_model(failing_mid_stream)
+        deltas = []
+        with pytest.raises(RuntimeError, match="mid-stream failure"):
+            for delta in model.generate_stream([{"role": "user", "content": "hi"}]):
+                deltas.append(delta.content)
+        assert deltas == ["hello"]
+
+    def test_generate_stream_early_close_does_not_leak_to_next_call(self):
+        import threading
+
+        call_count = {"n": 0}
+        closed_event = threading.Event()
+        first_finished = threading.Event()
+
+        def two_call_generate(streamer, **kwargs):
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                streamer.on_finalized_text("old-1", stream_end=False)
+                closed_event.wait(timeout=2.0)
+                streamer.on_finalized_text("old-2", stream_end=False)
+                streamer.on_finalized_text("old-3", stream_end=True)
+                first_finished.set()
+            else:
+                streamer.on_finalized_text("new-1", stream_end=False)
+                streamer.on_finalized_text("new-2", stream_end=True)
+
+        model = self._make_mock_transformers_model(two_call_generate)
+        gen1 = model.generate_stream([{"role": "user", "content": "first"}])
+        assert next(gen1).content == "old-1"
+        closed_event.set()
+        gen1.close()
+        assert first_finished.wait(timeout=2.0)
+
+        deltas2 = [delta.content for delta in model.generate_stream([{"role": "user", "content": "second"}])]
+        assert deltas2 == ["new-1", "new-2"]
+
+    def test_generate_stream_early_close_triggers_stopping_criteria(self):
+        import time
+
+        observed = {"criteria_len": 0, "cancelled": False}
+
+        def cancellable_generate(streamer, stopping_criteria, **kwargs):
+            observed["criteria_len"] = len(stopping_criteria)
+            streamer.on_finalized_text("tok-1", stream_end=False)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                if stopping_criteria[-1](None, None):
+                    observed["cancelled"] = True
+                    return
+                time.sleep(0.01)
+
+        model = self._make_mock_transformers_model(cancellable_generate)
+        gen = model.generate_stream([{"role": "user", "content": "hi"}], stop_sequences=["END"])
+        assert next(gen).content == "tok-1"
+        gen.close()
+
+        assert observed["criteria_len"] == 2
+        assert observed["cancelled"] is True
 
 
 def test_get_clean_message_list_basic():
@@ -911,6 +1747,39 @@ def test_flatten_messages_as_text_for_all_models(
 def test_supports_stop_parameter(model_id, expected):
     """Test the supports_stop_parameter function with various model IDs"""
     assert supports_stop_parameter(model_id) == expected, f"Failed for model_id: {model_id}"
+
+
+class TestVLLMModel:
+    def test_init_uses_engine_tokenizer(self, monkeypatch):
+        # The engine loads the tokenizer with the model's revision: reuse it instead of downloading one from main
+        mock_llm_cls = MagicMock()
+        monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(LLM=mock_llm_cls))
+        with patch("smolagents.models._is_package_available", return_value=True):
+            model = VLLMModel(model_id="test-model", model_kwargs={"revision": "abc123", "trust_remote_code": True})
+        mock_llm_cls.assert_called_once_with(model="test-model", revision="abc123", trust_remote_code=True)
+        assert model.tokenizer is mock_llm_cls.return_value.get_tokenizer.return_value
+
+    @pytest.mark.parametrize(
+        "chat_template_output, expected_prompt",
+        [
+            ("formatted prompt", "formatted prompt"),
+            ([1, 2, 3], {"prompt_token_ids": [1, 2, 3]}),  # Mistral tokenizers may ignore tokenize=False
+        ],
+    )
+    def test_generate_supports_text_and_token_ids_prompts(self, chat_template_output, expected_prompt, monkeypatch):
+        mock_llm_cls = MagicMock()
+        mock_sampling_params = SimpleNamespace(StructuredOutputsParams=MagicMock())
+        monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(LLM=mock_llm_cls, SamplingParams=MagicMock()))
+        monkeypatch.setitem(sys.modules, "vllm.sampling_params", mock_sampling_params)
+        mock_llm = mock_llm_cls.return_value
+        mock_llm.get_tokenizer.return_value.apply_chat_template.return_value = chat_template_output
+        mock_output = SimpleNamespace(text="Hello!", token_ids=[4, 5])
+        mock_llm.generate.return_value = [SimpleNamespace(prompt_token_ids=[1, 2, 3], outputs=[mock_output])]
+        with patch("smolagents.models._is_package_available", return_value=True):
+            model = VLLMModel(model_id="test-model")
+        result = model.generate([ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hi"}])])
+        assert mock_llm.generate.call_args.args == (expected_prompt,)
+        assert result.content == "Hello!"
 
 
 class TestGetToolCallFromText:

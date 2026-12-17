@@ -1,0 +1,40 @@
+name: Publish container
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.repository == 'huggingface/smolagents'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5
+        with:
+          daemon-config: '{"features": {"containerd-snapshotter": true}}'
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        with:
+          platforms: arm64
+
+      - name: Install hf containers
+        shell: bash
+        run: |
+          curl -fsSL https://hf.co/cli/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/hf" extensions install hf-containers
+
+      # https://huggingface.co/docs/hub/main/en/containers#pushing-from-github-actions
+      - name: Build and publish
+        shell: bash
+        env:
+          HF_OIDC_RESOURCE: containers/smolagents/smolagents
+        run: >-
+          hf containers build --platform linux/amd64,linux/arm64
+          -t "cr.hf.co/smolagents/smolagents:sha-${GITHUB_SHA:0:12}"
+          -t cr.hf.co/smolagents/smolagents:latest .

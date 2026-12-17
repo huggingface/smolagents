@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import inspect
 import json
 import logging
 import os
@@ -21,7 +22,7 @@ from collections.abc import Generator
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from enum import Enum
-from threading import Thread
+from threading import Event, Thread
 from typing import TYPE_CHECKING, Any
 
 from .monitoring import TokenUsage
@@ -347,6 +348,17 @@ def get_clean_message_list(
     """
     output_message_list: list[dict[str, Any]] = []
     message_list = deepcopy(message_list)  # Avoid modifying the original list
+
+    def _message_content_as_text(content: str | list[dict[str, Any]] | None) -> str:
+        if isinstance(content, list):
+            return content[0]["text"]
+        return content or ""
+
+    def _message_content_as_blocks(content: str | list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        if isinstance(content, list):
+            return content
+        return [{"type": "text", "text": content or ""}]
+
     for message in message_list:
         if isinstance(message, dict):
             message = ChatMessage.from_dict(message)
@@ -373,11 +385,16 @@ def get_clean_message_list(
                         element["image"] = encode_image_base64(element["image"])
 
         if len(output_message_list) > 0 and message.role == output_message_list[-1]["role"]:
-            assert isinstance(message.content, list), "Error: wrong content:" + str(message.content)
             if flatten_messages_as_text:
-                output_message_list[-1]["content"] += "\n" + message.content[0]["text"]
+                output_message_list[-1]["content"] += "\n" + _message_content_as_text(message.content)
             else:
-                for el in message.content:
+                previous_content = output_message_list[-1]["content"]
+                if isinstance(previous_content, str) and not isinstance(message.content, list):
+                    output_message_list[-1]["content"] += "\n" + _message_content_as_text(message.content)
+                    continue
+                if isinstance(previous_content, str):
+                    output_message_list[-1]["content"] = _message_content_as_blocks(previous_content)
+                for el in _message_content_as_blocks(message.content):
                     if el["type"] == "text" and output_message_list[-1]["content"][-1]["type"] == "text":
                         # Merge consecutive text messages rather than creating new ones
                         output_message_list[-1]["content"][-1]["text"] += "\n" + el["text"]
@@ -385,7 +402,7 @@ def get_clean_message_list(
                         output_message_list[-1]["content"].append(el)
         else:
             if flatten_messages_as_text:
-                content = message.content[0]["text"]
+                content = _message_content_as_text(message.content)
             else:
                 content = message.content
             output_message_list.append(
@@ -617,6 +634,9 @@ class Model:
             if hasattr(self, attribute):
                 model_dictionary[attribute] = getattr(self, attribute)
 
+        if self.flatten_messages_as_text:
+            model_dictionary["flatten_messages_as_text"] = True
+
         dangerous_attributes = ["token", "api_key"]
         for attribute_name in dangerous_attributes:
             if hasattr(self, attribute_name):
@@ -627,7 +647,11 @@ class Model:
 
     @classmethod
     def from_dict(cls, model_dictionary: dict[str, Any]) -> "Model":
-        return cls(**{k: v for k, v in model_dictionary.items()})
+        model_dictionary = model_dictionary.copy()
+        if "flatten_messages_as_text" not in inspect.signature(cls.__init__).parameters:
+            # Some subclasses hard-code this option in their constructor.
+            model_dictionary.pop("flatten_messages_as_text", None)
+        return cls(**model_dictionary)
 
 
 class VLLMModel(Model):
@@ -656,7 +680,6 @@ class VLLMModel(Model):
             raise ModuleNotFoundError("Please install 'vllm' extra to use VLLMModel: `pip install 'smolagents[vllm]'`")
 
         from vllm import LLM  # type: ignore
-        from vllm.transformers_utils.tokenizer import get_tokenizer  # type: ignore
 
         self.model_kwargs = model_kwargs or {}
         self.apply_chat_template_kwargs = apply_chat_template_kwargs or {}
@@ -664,7 +687,8 @@ class VLLMModel(Model):
         self.model_id = model_id
         self.model = LLM(model=model_id, **self.model_kwargs)
         assert self.model is not None
-        self.tokenizer = get_tokenizer(model_id)
+        # Reuse the engine's tokenizer: it was loaded with the same revision and settings as the model
+        self.tokenizer = self.model.get_tokenizer()
         self._is_vlm = False  # VLLMModel does not support vision models yet.
 
     def cleanup(self):
@@ -719,6 +743,8 @@ class VLLMModel(Model):
             tokenize=False,
             **self.apply_chat_template_kwargs,
         )
+        if isinstance(prompt, list):  # Some vLLM tokenizers (Mistral) return token ids despite tokenize=False
+            prompt = {"prompt_token_ids": prompt}
 
         sampling_params = SamplingParams(
             n=kwargs.get("n", 1),
@@ -857,6 +883,19 @@ class MLXModel(Model):
         )
 
 
+# Hub download settings that must apply to the tokenizer/processor as well as the model.
+# `subfolder` is deliberately excluded: models often keep their weights in a subfolder and the tokenizer at the root.
+_HUB_DOWNLOAD_KWARGS = (
+    "revision",
+    "code_revision",
+    "token",
+    "cache_dir",
+    "local_files_only",
+    "force_download",
+    "proxies",
+)
+
+
 class TransformersModel(Model):
     """A class that uses Hugging Face's Transformers library for language model interaction.
 
@@ -946,6 +985,8 @@ class TransformersModel(Model):
         self._is_vlm = False
         self.model_kwargs = model_kwargs or {}
         self.apply_chat_template_kwargs = apply_chat_template_kwargs or {}
+        # Load the tokenizer/processor with the same Hub settings as the model, so a pinned revision applies to all
+        hub_kwargs = {k: self.model_kwargs[k] for k in _HUB_DOWNLOAD_KWARGS if k in self.model_kwargs}
         try:
             self.model = AutoModelForImageTextToText.from_pretrained(
                 model_id,
@@ -954,7 +995,7 @@ class TransformersModel(Model):
                 trust_remote_code=trust_remote_code,
                 **self.model_kwargs,
             )
-            self.processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=trust_remote_code)
+            self.processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=trust_remote_code, **hub_kwargs)
             self._is_vlm = True
             self.streamer = TextIteratorStreamer(self.processor.tokenizer, skip_prompt=True, skip_special_tokens=True)  # type: ignore
 
@@ -967,7 +1008,9 @@ class TransformersModel(Model):
                     trust_remote_code=trust_remote_code,
                     **self.model_kwargs,
                 )
-                self.tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=trust_remote_code)
+                self.tokenizer = AutoTokenizer.from_pretrained(
+                    model_id, trust_remote_code=trust_remote_code, **hub_kwargs
+                )
                 self.streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)  # type: ignore
             else:
                 raise e
@@ -1100,6 +1143,8 @@ class TransformersModel(Model):
     ) -> Generator[ChatMessageStreamDelta]:
         if response_format is not None:
             raise ValueError("Transformers does not support structured outputs, use VLLMModel for this.")
+        from transformers import StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
+
         generation_kwargs = self._prepare_completion_args(
             messages=messages,
             stop_sequences=stop_sequences,
@@ -1111,28 +1156,82 @@ class TransformersModel(Model):
         # Get prompt token count once
         count_prompt_tokens = generation_kwargs["inputs"].shape[1]  # type: ignore
 
+        # Use a fresh streamer per call so an aborted or failed stream cannot leak tokens or stop signals
+        model_tokenizer = self.processor.tokenizer if hasattr(self, "processor") else self.tokenizer
+        streamer = TextIteratorStreamer(model_tokenizer, skip_prompt=True, skip_special_tokens=True)  # type: ignore
+        self.streamer = streamer
+
+        cancel_event = Event()
+
+        class _CancelOnEvent(StoppingCriteria):
+            def __call__(self, input_ids, scores, **kwargs):
+                return cancel_event.is_set()
+
+        stopping_criteria = generation_kwargs.get("stopping_criteria")
+        if stopping_criteria is None:
+            generation_kwargs["stopping_criteria"] = StoppingCriteriaList([_CancelOnEvent()])
+        else:
+            generation_kwargs["stopping_criteria"] = StoppingCriteriaList([*stopping_criteria, _CancelOnEvent()])
+
+        generation_error: BaseException | None = None
+
+        def _generate():
+            nonlocal generation_error
+            try:
+                self.model.generate(streamer=streamer, **generation_kwargs)
+            except BaseException as exc:
+                generation_error = exc
+            finally:
+                streamer.text_queue.put(streamer.stop_signal)
+
         # Start generation in a separate thread
-        thread = Thread(target=self.model.generate, kwargs={"streamer": self.streamer, **generation_kwargs})
+        thread = Thread(target=_generate, daemon=True)
         thread.start()
 
         # Process streaming output
         is_first_token = True
         count_generated_tokens = 0
-        for new_text in self.streamer:
-            count_generated_tokens += 1
-            # Only include input tokens in the first yielded token
-            input_tokens = count_prompt_tokens if is_first_token else 0
-            is_first_token = False
-            yield ChatMessageStreamDelta(
-                content=new_text,
-                tool_calls=None,
-                token_usage=TokenUsage(input_tokens=input_tokens, output_tokens=1),
-            )
-            count_prompt_tokens = 0
-        thread.join()
+        try:
+            for new_text in streamer:
+                count_generated_tokens += 1
+                # Only include input tokens in the first yielded token
+                input_tokens = count_prompt_tokens if is_first_token else 0
+                is_first_token = False
+                yield ChatMessageStreamDelta(
+                    content=new_text,
+                    tool_calls=None,
+                    token_usage=TokenUsage(input_tokens=input_tokens, output_tokens=1),
+                )
+                count_prompt_tokens = 0
+        finally:
+            cancel_event.set()
+            thread.join()
+
+        if generation_error is not None:
+            raise generation_error
 
         # Update final output token count
         self._last_output_token_count = count_generated_tokens
+
+
+def _validate_response_choices(response: Any) -> None:
+    """Raise a useful error when a provider returns an error payload or no choices."""
+    error = getattr(response, "error", None)
+    if isinstance(error, dict):
+        message = error.get("message")
+        code = error.get("code")
+    else:
+        message = getattr(error, "message", None)
+        code = getattr(error, "code", None)
+    if isinstance(message, str) and message:
+        detail = f"{message} (code {code})" if code is not None else message
+        raise RuntimeError(detail)
+    if isinstance(error, dict) and error:
+        raise RuntimeError(f"Provider returned error: {error}")
+
+    if not getattr(response, "choices", None):
+        details = response.model_dump() if hasattr(response, "model_dump") else response
+        raise RuntimeError(f"Unexpected API response: response contained no choices. Response details: {details}")
 
 
 class ApiModel(Model):
@@ -1182,6 +1281,14 @@ class ApiModel(Model):
             after_logger=(logger, logging.INFO),
         )
 
+    @staticmethod
+    def _stream_usage_delta(usage) -> ChatMessageStreamDelta:
+        """Build the single stream delta that reports a streamed request's token usage."""
+        return ChatMessageStreamDelta(
+            content="",
+            token_usage=TokenUsage(input_tokens=usage.prompt_tokens, output_tokens=usage.completion_tokens),
+        )
+
     def create_client(self):
         """Create the API client for the specific service."""
         raise NotImplementedError("Subclasses must implement this method to create a client")
@@ -1194,6 +1301,9 @@ class ApiModel(Model):
 def is_rate_limit_error(exception: BaseException) -> bool:
     """Check if the exception is a rate limit error."""
     error_str = str(exception).lower()
+    if "insufficient_quota" in error_str:
+        # More retries cannot restore the account's credits.
+        return False
     return (
         "429" in error_str
         or "rate limit" in error_str
@@ -1263,6 +1373,17 @@ class LiteLLMModel(ApiModel):
 
         return litellm
 
+    def _get_credentials_kwargs(self) -> dict[str, str]:
+        """Build credential kwargs, passing api_base and api_key only when they are set.
+
+        Unset (None) values must not be forwarded: litellm's Router merges completion kwargs over each
+        deployment's litellm_params with `{**litellm_params, **kwargs}`, so explicit Nones would override
+        the api_base and api_key configured on each deployment.
+        """
+        return {
+            key: value for key, value in (("api_base", self.api_base), ("api_key", self.api_key)) if value is not None
+        }
+
     def generate(
         self,
         messages: list[ChatMessage | dict],
@@ -1277,8 +1398,7 @@ class LiteLLMModel(ApiModel):
             response_format=response_format,
             tools_to_call_from=tools_to_call_from,
             model=self.model_id,
-            api_base=self.api_base,
-            api_key=self.api_key,
+            **self._get_credentials_kwargs(),
             convert_images_to_image_urls=True,
             custom_role_conversions=self.custom_role_conversions,
             **kwargs,
@@ -1303,7 +1423,9 @@ class LiteLLMModel(ApiModel):
             token_usage=TokenUsage(
                 input_tokens=response.usage.prompt_tokens,
                 output_tokens=response.usage.completion_tokens,
-            ),
+            )
+            if getattr(response, "usage", None) is not None
+            else None,
         )
 
     def generate_stream(
@@ -1320,24 +1442,19 @@ class LiteLLMModel(ApiModel):
             response_format=response_format,
             tools_to_call_from=tools_to_call_from,
             model=self.model_id,
-            api_base=self.api_base,
-            api_key=self.api_key,
+            **self._get_credentials_kwargs(),
             custom_role_conversions=self.custom_role_conversions,
             convert_images_to_image_urls=True,
             **kwargs,
         )
         self._apply_rate_limit()
+        usage = None
         for event in self.retryer(
             self.client.completion, **completion_kwargs, stream=True, stream_options={"include_usage": True}
         ):
             if getattr(event, "usage", None):
-                yield ChatMessageStreamDelta(
-                    content="",
-                    token_usage=TokenUsage(
-                        input_tokens=event.usage.prompt_tokens,
-                        output_tokens=event.usage.completion_tokens,
-                    ),
-                )
+                # Usage is a total for the whole request: some providers repeat it on every chunk.
+                usage = event.usage
             if event.choices:
                 choice = event.choices[0]
                 if choice.delta:
@@ -1358,6 +1475,8 @@ class LiteLLMModel(ApiModel):
                 else:
                     if not getattr(choice, "finish_reason", None):
                         raise ValueError(f"No content or tool calls in event: {event}")
+        if usage is not None:
+            yield self._stream_usage_delta(usage)
 
 
 class LiteLLMRouterModel(LiteLLMModel):
@@ -1533,15 +1652,22 @@ class InferenceClientModel(ApiModel):
         token = token if token is not None else api_key
         if token is None:
             token = os.getenv("HF_TOKEN")
+        # `InferenceClient` takes the model from its own constructor or per request, never both, and it refuses
+        # `model` together with `base_url`. With a base URL the model goes with every call instead, so the caller's
+        # `model_id` still reaches the server rather than the client's "dummy" placeholder (#3230).
         self.client_kwargs = {
             **(client_kwargs or {}),
-            "model": model_id,
             "provider": provider,
             "token": token,
             "timeout": timeout,
             "bill_to": bill_to,
-            "base_url": base_url,
         }
+        self.per_request_model = base_url is not None
+
+        if base_url is None:
+            self.client_kwargs["model"] = model_id
+        else:
+            self.client_kwargs["base_url"] = base_url
         super().__init__(model_id=model_id, custom_role_conversions=custom_role_conversions, **kwargs)
 
     def create_client(self):
@@ -1570,10 +1696,12 @@ class InferenceClientModel(ApiModel):
             # response_format=response_format,
             convert_images_to_image_urls=True,
             custom_role_conversions=self.custom_role_conversions,
+            **({"model": self.model_id} if self.per_request_model else {}),
             **kwargs,
         )
         self._apply_rate_limit()
         response = self.retryer(self.client.chat_completion, **completion_kwargs)
+        _validate_response_choices(response)
         content = response.choices[0].message.content
         if stop_sequences is not None and not self.supports_stop_parameter:
             content = remove_content_after_stop_sequences(content, stop_sequences)
@@ -1585,7 +1713,9 @@ class InferenceClientModel(ApiModel):
             token_usage=TokenUsage(
                 input_tokens=response.usage.prompt_tokens,
                 output_tokens=response.usage.completion_tokens,
-            ),
+            )
+            if getattr(response, "usage", None) is not None
+            else None,
         )
 
     def generate_stream(
@@ -1607,6 +1737,7 @@ class InferenceClientModel(ApiModel):
             **kwargs,
         )
         self._apply_rate_limit()
+        usage = None
         for event in self.retryer(
             self.client.chat.completions.create,
             **completion_kwargs,
@@ -1614,13 +1745,8 @@ class InferenceClientModel(ApiModel):
             stream_options={"include_usage": True},
         ):
             if getattr(event, "usage", None):
-                yield ChatMessageStreamDelta(
-                    content="",
-                    token_usage=TokenUsage(
-                        input_tokens=event.usage.prompt_tokens,
-                        output_tokens=event.usage.completion_tokens,
-                    ),
-                )
+                # Usage is a total for the whole request: some providers repeat it on every chunk.
+                usage = event.usage
             if event.choices:
                 choice = event.choices[0]
                 if choice.delta:
@@ -1641,6 +1767,8 @@ class InferenceClientModel(ApiModel):
                 else:
                     if not getattr(choice, "finish_reason", None):
                         raise ValueError(f"No content or tool calls in event: {event}")
+        if usage is not None:
+            yield self._stream_usage_delta(usage)
 
 
 class OpenAIModel(ApiModel):
@@ -1680,13 +1808,20 @@ class OpenAIModel(ApiModel):
         flatten_messages_as_text: bool = False,
         **kwargs,
     ):
-        self.client_kwargs = {
-            **(client_kwargs or {}),
-            "api_key": api_key,
-            "base_url": api_base,
-            "organization": organization,
-            "project": project,
-        }
+        # Explicit arguments take precedence when set, but a None default must
+        # not silently drop values supplied through client_kwargs. Keep the
+        # None keys as well, since subclasses assert the full client signature.
+        self.client_kwargs = dict(client_kwargs or {})
+        for key, value in (
+            ("api_key", api_key),
+            ("base_url", api_base),
+            ("organization", organization),
+            ("project", project),
+        ):
+            if value is not None:
+                self.client_kwargs[key] = value
+            else:
+                self.client_kwargs.setdefault(key, None)
         super().__init__(
             model_id=model_id,
             custom_role_conversions=custom_role_conversions,
@@ -1723,6 +1858,7 @@ class OpenAIModel(ApiModel):
             **kwargs,
         )
         self._apply_rate_limit()
+        usage = None
         for event in self.retryer(
             self.client.chat.completions.create,
             **completion_kwargs,
@@ -1730,13 +1866,8 @@ class OpenAIModel(ApiModel):
             stream_options={"include_usage": True},
         ):
             if event.usage:
-                yield ChatMessageStreamDelta(
-                    content="",
-                    token_usage=TokenUsage(
-                        input_tokens=event.usage.prompt_tokens,
-                        output_tokens=event.usage.completion_tokens,
-                    ),
-                )
+                # Usage is a total for the whole request: some providers repeat it on every chunk.
+                usage = event.usage
             if event.choices:
                 choice = event.choices[0]
                 if choice.delta:
@@ -1757,6 +1888,8 @@ class OpenAIModel(ApiModel):
                 else:
                     if not getattr(choice, "finish_reason", None):
                         raise ValueError(f"No content or tool calls in event: {event}")
+        if usage is not None:
+            yield self._stream_usage_delta(usage)
 
     def generate(
         self,
@@ -1778,6 +1911,7 @@ class OpenAIModel(ApiModel):
         )
         self._apply_rate_limit()
         response = self.retryer(self.client.chat.completions.create, **completion_kwargs)
+        _validate_response_choices(response)
         content = response.choices[0].message.content
         if stop_sequences is not None and not self.supports_stop_parameter:
             content = remove_content_after_stop_sequences(content, stop_sequences)
@@ -1789,11 +1923,110 @@ class OpenAIModel(ApiModel):
             token_usage=TokenUsage(
                 input_tokens=response.usage.prompt_tokens,
                 output_tokens=response.usage.completion_tokens,
-            ),
+            )
+            if getattr(response, "usage", None) is not None
+            else None,
         )
 
 
 OpenAIServerModel = OpenAIModel
+
+
+class LlamaCppModel(OpenAIModel):
+    """This model connects to an already-running [Llama App](https://llama.app/docs/serve) server.
+
+    Llama App owns the server, model weights, and runtime. This class only supplies an OpenAI-compatible client.
+
+    Parameters:
+        model_id (`str`):
+            The full model identifier from Llama App's `/v1/models` catalog. The identifier is forwarded verbatim,
+            including any organization prefix, alias, or quantization suffix.
+        api_base (`str`, *optional*):
+            The base URL of the Llama App OpenAI-compatible API. Override this for a different host or port.
+            Defaults to `"http://127.0.0.1:9931/v1"`.
+        api_key (`str`, *optional*, defaults to `"no-key-required"`):
+            The API key for a key-protected Llama App instance. The default placeholder works with an unauthenticated
+            local app and prevents credentials from `OPENAI_API_KEY` being used implicitly.
+        client_kwargs (`dict[str, Any]`, *optional*):
+            Additional keyword arguments to pass to the OpenAI client, such as `timeout` or `max_retries`.
+        custom_role_conversions (`dict[str, str]`, *optional*):
+            Custom role conversion mapping to convert message roles in others.
+        flatten_messages_as_text (`bool`, default `False`):
+            Whether to flatten messages as text.
+        **kwargs:
+            Additional generation options to forward to chat completion calls, such as `temperature`, `max_tokens`,
+            or `top_p`.
+    """
+
+    def __init__(
+        self,
+        model_id: str,
+        api_base: str = "http://127.0.0.1:9931/v1",
+        api_key: str = "no-key-required",
+        client_kwargs: dict[str, Any] | None = None,
+        custom_role_conversions: dict[str, str] | None = None,
+        flatten_messages_as_text: bool = False,
+        **kwargs,
+    ):
+        self.api_base = api_base
+        super().__init__(
+            model_id=model_id,
+            api_base=api_base,
+            api_key=api_key,
+            client_kwargs=client_kwargs,
+            custom_role_conversions=custom_role_conversions,
+            flatten_messages_as_text=flatten_messages_as_text,
+            **kwargs,
+        )
+
+
+class NvidiaModel(OpenAIModel):
+    """This model connects to [NVIDIA NIM](https://build.nvidia.com/) through its OpenAI-compatible API.
+
+    It works with the hosted NVIDIA API catalog and with self-hosted NIM microservices.
+
+    Parameters:
+        model_id (`str`):
+            The model identifier from the NIM `/v1/models` catalog, e.g. `"nvidia/nemotron-3.5-super-vl-120b-a12b"`.
+            The identifier is forwarded verbatim.
+        api_base (`str`, *optional*):
+            The base URL of the NIM OpenAI-compatible API. Override this for a self-hosted NIM.
+            Defaults to `"https://integrate.api.nvidia.com/v1"`.
+        api_key (`str`, *optional*):
+            The NVIDIA API key. If not provided, it will be inferred from the `NVIDIA_API_KEY` environment variable.
+            When neither is set, the placeholder `"no-key-required"` is sent, which works with an unauthenticated
+            self-hosted NIM and prevents credentials from `OPENAI_API_KEY` being used implicitly.
+        client_kwargs (`dict[str, Any]`, *optional*):
+            Additional keyword arguments to pass to the OpenAI client, such as `timeout` or `max_retries`.
+        custom_role_conversions (`dict[str, str]`, *optional*):
+            Custom role conversion mapping to convert message roles in others.
+        flatten_messages_as_text (`bool`, default `False`):
+            Whether to flatten messages as text.
+        **kwargs:
+            Additional generation options to forward to chat completion calls, such as `temperature`, `max_tokens`,
+            or `top_p`.
+    """
+
+    def __init__(
+        self,
+        model_id: str,
+        api_base: str = "https://integrate.api.nvidia.com/v1",
+        api_key: str | None = None,
+        client_kwargs: dict[str, Any] | None = None,
+        custom_role_conversions: dict[str, str] | None = None,
+        flatten_messages_as_text: bool = False,
+        **kwargs,
+    ):
+        self.api_base = api_base
+        super().__init__(
+            model_id=model_id,
+            api_base=api_base,
+            api_key=api_key or os.getenv("NVIDIA_API_KEY") or "no-key-required",
+            client_kwargs=client_kwargs,
+            custom_role_conversions=custom_role_conversions,
+            flatten_messages_as_text=flatten_messages_as_text,
+            **kwargs,
+        )
 
 
 class AzureOpenAIModel(OpenAIModel):
@@ -1827,13 +2060,14 @@ class AzureOpenAIModel(OpenAIModel):
         custom_role_conversions: dict[str, str] | None = None,
         **kwargs,
     ):
-        client_kwargs = client_kwargs or {}
-        client_kwargs.update(
-            {
-                "api_version": api_version,
-                "azure_endpoint": azure_endpoint,
-            }
-        )
+        # Work on a copy so the caller's dict is never mutated.
+        client_kwargs = dict(client_kwargs or {})
+        for key, value in (
+            ("api_version", api_version),
+            ("azure_endpoint", azure_endpoint),
+        ):
+            if value is not None:
+                client_kwargs[key] = value
         super().__init__(
             model_id=model_id,
             api_key=api_key,
@@ -1985,12 +2219,18 @@ class AmazonBedrockModel(ApiModel):
         """
         completion_kwargs = super()._prepare_completion_kwargs(
             messages=messages,
-            stop_sequences=None,  # Bedrock support stop_sequence using Inference Config
+            stop_sequences=None,  # Bedrock supports stop sequences using Inference Config, handled below
             tools_to_call_from=tools_to_call_from,
             custom_role_conversions=custom_role_conversions,
             convert_images_to_image_urls=convert_images_to_image_urls,
             **kwargs,
         )
+        if stop_sequences is not None and self.supports_stop_parameter:
+            # Copy the dict: it may be the model's own `inferenceConfig` from its kwargs,
+            # which must keep its configured values (e.g. `maxTokens`) across calls.
+            inference_config = dict(completion_kwargs.get("inferenceConfig") or {})
+            inference_config["stopSequences"] = stop_sequences
+            completion_kwargs["inferenceConfig"] = inference_config
         # Not all models in Bedrock support `toolConfig`. Also, smolagents already include the tool call in the prompt,
         # so adding `toolConfig` could cause conflicts. We remove it to avoid issues.
         completion_kwargs.pop("toolConfig", None)
@@ -2029,6 +2269,7 @@ class AmazonBedrockModel(ApiModel):
             raise ValueError("Amazon Bedrock does not support response_format")
         completion_kwargs: dict = self._prepare_completion_kwargs(
             messages=messages,
+            stop_sequences=stop_sequences,
             tools_to_call_from=tools_to_call_from,
             custom_role_conversions=self.custom_role_conversions,
             convert_images_to_image_urls=True,
@@ -2051,12 +2292,14 @@ class AmazonBedrockModel(ApiModel):
         return ChatMessage(
             role=response["output"]["message"]["role"],
             content=content,
-            tool_calls=response["output"]["message"]["tool_calls"],
+            tool_calls=response["output"]["message"].get("tool_calls"),
             raw=response,
             token_usage=TokenUsage(
                 input_tokens=response["usage"]["inputTokens"],
                 output_tokens=response["usage"]["outputTokens"],
-            ),
+            )
+            if response.get("usage") is not None
+            else None,
         )
 
 
@@ -2075,6 +2318,8 @@ MODEL_REGISTRY = {
     "LiteLLMRouterModel": LiteLLMRouterModel,
     "InferenceClientModel": InferenceClientModel,
     "OpenAIModel": OpenAIModel,
+    "LlamaCppModel": LlamaCppModel,
+    "NvidiaModel": NvidiaModel,
     "AzureOpenAIModel": AzureOpenAIModel,
     "AmazonBedrockModel": AmazonBedrockModel,
 }
@@ -2093,6 +2338,8 @@ __all__ = [
     "LiteLLMRouterModel",
     "OpenAIServerModel",
     "OpenAIModel",
+    "LlamaCppModel",
+    "NvidiaModel",
     "VLLMModel",
     "AzureOpenAIServerModel",
     "AzureOpenAIModel",
