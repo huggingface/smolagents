@@ -502,24 +502,35 @@ def create_function(
     authorized_imports: list[str],
 ) -> Callable:
     source_code = ast.unparse(func_def)
+    # Evaluate default values once, when the `def` statement executes, mirroring
+    # CPython: a default is bound at definition time, not re-evaluated on every
+    # call. Evaluating them inside `new_func` re-read the call-time state, so a
+    # mutable default was rebuilt on each call and a default naming an outer
+    # variable saw that variable's current value instead of its value at `def`.
+    arg_names = [arg.arg for arg in func_def.args.args]
+    default_values = [
+        evaluate_ast(d, state, static_tools, custom_tools, authorized_imports) for d in func_def.args.defaults
+    ]
+    defaults = dict(zip(arg_names[-len(default_values) :], default_values))
+    # Keyword-only defaults are bound at definition time too; a None entry in
+    # kw_defaults means that argument has no default.
+    for arg, default in zip(func_def.args.kwonlyargs, func_def.args.kw_defaults):
+        if default is not None:
+            defaults[arg.arg] = evaluate_ast(default, state, static_tools, custom_tools, authorized_imports)
 
     def new_func(*args: Any, **kwargs: Any) -> Any:
         func_state = state.copy()
-        arg_names = [arg.arg for arg in func_def.args.args]
-        default_values = [
-            evaluate_ast(d, state, static_tools, custom_tools, authorized_imports) for d in func_def.args.defaults
-        ]
-
-        # Apply default values
-        defaults = dict(zip(arg_names[-len(default_values) :], default_values))
 
         # Set positional arguments
+        bound_names = set()
         for name, value in zip(arg_names, args):
             func_state[name] = value
+            bound_names.add(name)
 
         # Set keyword arguments
         for name, value in kwargs.items():
             func_state[name] = value
+            bound_names.add(name)
 
         # Handle variable arguments
         if func_def.args.vararg:
@@ -530,9 +541,12 @@ def create_function(
             kwarg_name = func_def.args.kwarg.arg
             func_state[kwarg_name] = kwargs
 
-        # Set default values for arguments that were not provided
+        # Set default values for arguments that were not provided. A parameter
+        # is a local name, so its default shadows any outer name of the same
+        # spelling carried in through func_state; only an explicitly passed
+        # argument beats the default.
         for name, value in defaults.items():
-            if name not in func_state:
+            if name not in bound_names:
                 func_state[name] = value
 
         # Update function state with self and __class__

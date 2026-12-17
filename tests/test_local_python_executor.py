@@ -701,6 +701,73 @@ simple_set = {
         result, _ = evaluate_python_code(code, {}, state={})
         assert result == (9, 20)
 
+    def test_default_arg_evaluated_once(self):
+        # A mutable default is evaluated once, at `def` time, like CPython:
+        # it is shared (and persists) across calls instead of being rebuilt.
+        code = """
+def f(x, acc=[]):
+    acc.append(x)
+    return acc
+a = f(1)
+b = f(2)
+(a, b)
+"""
+        res, _ = evaluate_python_code(code, {}, {})
+        assert res == ([1, 2], [1, 2])
+
+    def test_default_arg_captures_value_at_definition(self):
+        # A default naming an outer variable sees that variable's value at
+        # `def` time, not its value when the function is called.
+        code = """
+n = 10
+def f(x=n):
+    return x
+n = 20
+f()
+"""
+        res, _ = evaluate_python_code(code, {}, {})
+        assert res == 10
+
+    def test_default_arg_overridden(self):
+        # A value passed explicitly still overrides a def default.
+        code = """
+def f(x=3):
+    return x
+(f(), f(10), f(x=11))
+"""
+        res, _ = evaluate_python_code(code, {}, {})
+        assert res == (3, 10, 11)
+
+    def test_default_arg_shadows_outer_value(self):
+        # A parameter is a local name, so the default must win over an outer name of the same spelling.
+        code = "a = 99\ndef f(a=2):\n    return a\nresult = f()"
+        result, _ = evaluate_python_code(code, {}, state={})
+        assert result == 2
+
+        # Explicit bindings still override the default.
+        code = "a = 99\ndef f(a=2):\n    return a\nresult = f(7)"
+        result, _ = evaluate_python_code(code, {}, state={})
+        assert result == 7
+
+        code = "a = 99\ndef f(a=2):\n    return a\nresult = f(a=8)"
+        result, _ = evaluate_python_code(code, {}, state={})
+        assert result == 8
+
+    def test_keyword_only_default_arg(self):
+        # Keyword-only defaults are bound at `def` time and shadow outer names too.
+        code = "a = 99\ndef f(*, a=2):\n    return a\nresult = f()"
+        result, _ = evaluate_python_code(code, {}, state={})
+        assert result == 2
+
+        code = "n = 10\ndef f(*, x=n):\n    return x\nn = 20\nresult = f()"
+        result, _ = evaluate_python_code(code, {}, state={})
+        assert result == 10
+
+        # An explicit keyword argument still overrides the default.
+        code = "def f(*, a=2):\n    return a\nresult = f(a=5)"
+        result, _ = evaluate_python_code(code, {}, state={})
+        assert result == 5
+
     def test_lambda_keyword_only_default_of_none(self):
         # An explicit None default must not be confused with "no default at all".
         code = "f = lambda *, a=None: a\nresult = f()"
