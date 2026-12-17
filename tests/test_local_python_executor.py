@@ -3037,3 +3037,21 @@ class TestLocalPythonExecutorSecurity:
         )
         with expectation:
             executor(code)
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_while_loop_max_iterations_not_exceeded(monkeypatch, count):
+    monkeypatch.setattr("smolagents.local_python_executor.MAX_WHILE_ITERATIONS", 2)
+    state = {}
+    code = f"""
+i = 0
+while i < {count}:
+    i += 1
+"""
+    if count <= 2:
+        evaluate_python_code(code, state=state)
+        assert state["i"] == count
+    else:
+        with pytest.raises(InterpreterError, match="Maximum number of 2 iterations in While loop exceeded"):
+            evaluate_python_code(code, state=state)
+        assert state["i"] == 2
