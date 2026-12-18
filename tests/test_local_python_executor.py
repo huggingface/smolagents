@@ -1073,6 +1073,88 @@ except ValueError as e:
         )
         assert state["exception_message"] == "An error occurred"
 
+    @pytest.mark.parametrize(
+        "exc_expr",
+        [
+            "SystemExit(2)",
+            "KeyboardInterrupt()",
+            "GeneratorExit()",
+            "CustomBaseError('boom')",
+        ],
+    )
+    def test_base_exception_handlers(self, exc_expr):
+        code = dedent(f"""
+            class CustomBaseError(BaseException):
+                pass
+
+            results = []
+            for handler_idx in range(4):
+                try:
+                    raise {exc_expr}
+                except (SystemExit if handler_idx == 0 else ValueError) as exc:
+                    results.append(("specific", type(exc)))
+                except (ValueError, KeyboardInterrupt, GeneratorExit, CustomBaseError) as exc:
+                    results.append(("tuple", type(exc)))
+                except BaseException as exc:
+                    results.append(("base", type(exc)))
+        """)
+        state = {}
+        evaluate_python_code(code, BASE_PYTHON_TOOLS, state=state)
+        assert len(state["results"]) == 4
+
+        bare_code = dedent(f"""
+            class CustomBaseError(BaseException):
+                pass
+
+            try:
+                raise {exc_expr}
+            except:
+                caught = True
+        """)
+        bare_state = {}
+        evaluate_python_code(bare_code, BASE_PYTHON_TOOLS, state=bare_state)
+        assert bare_state["caught"] is True
+
+    def test_except_exception_does_not_catch_base_exception(self):
+        code = dedent("""
+            try:
+                raise SystemExit(3)
+            except Exception:
+                caught = True
+        """)
+        with pytest.raises(SystemExit) as exc_info:
+            evaluate_python_code(code, BASE_PYTHON_TOOLS, state={})
+        assert exc_info.value.code == 3
+
+    def test_final_answer_not_caught_by_except_base_exception(self):
+        for handler in ("except BaseException:", "except:"):
+            code = dedent(f"""
+                try:
+                    final_answer(1)
+                {handler}
+                    final_answer(2)
+            """)
+            result, is_final_answer = evaluate_python_code(
+                code, {"final_answer": (lambda answer: answer)}, state={}
+            )
+            assert result == 1
+            assert is_final_answer is True
+
+    def test_argparse_system_exit_caught(self):
+        code = dedent("""
+            import argparse
+
+            parser = argparse.ArgumentParser(prog="demo")
+            parser.add_argument("--limit", type=int)
+            try:
+                parser.parse_args(["--limit", "abc"])
+            except SystemExit as exc:
+                exit_code = exc.code
+        """)
+        state = {}
+        evaluate_python_code(code, BASE_PYTHON_TOOLS, state=state, authorized_imports=["argparse"])
+        assert state["exit_code"] == 2
+
     def test_print(self):
         code = "print(min([1, 2, 3]))"
         state = {}
