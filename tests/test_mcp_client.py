@@ -1,5 +1,6 @@
 import json
 from textwrap import dedent
+from unittest.mock import patch
 
 import pytest
 from mcp import StdioServerParameters
@@ -129,3 +130,42 @@ def test_multiple_servers(echo_server_script: str):
         assert tools[1].name == "echo_tool"
         assert tools[0].forward(**{"text": "Hello, world!"}) == "Echo: Hello, world!"
         assert tools[1].forward(**{"text": "Hello, world!"}) == "Echo: Hello, world!"
+
+
+def test_mcp_client_list_defaults_transport_to_streamable_http():
+    """URL dicts in a list should default to streamable-http while preserving sse and stdio entries."""
+    stdio_params = StdioServerParameters(command="python", args=["-c", ""])
+    defaulted_dict = {"url": "http://127.0.0.1:8000/mcp"}
+    explicit_none_dict = {"url": "http://127.0.0.1:8001/mcp", "transport": None}
+    sse_dict = {"url": "http://127.0.0.1:8002/sse", "transport": "sse"}
+
+    with patch("mcpadapt.core.MCPAdapt") as mock_adapt:
+        mock_adapt.return_value.__enter__.return_value = []
+        MCPClient([defaulted_dict, explicit_none_dict, sse_dict, stdio_params], structured_output=False)
+
+    normalized_params = mock_adapt.call_args[0][0]
+    assert normalized_params == [
+        {"url": "http://127.0.0.1:8000/mcp", "transport": "streamable-http"},
+        {"url": "http://127.0.0.1:8001/mcp", "transport": "streamable-http"},
+        {"url": "http://127.0.0.1:8002/sse", "transport": "sse"},
+        stdio_params,
+    ]
+    assert "transport" not in defaulted_dict
+
+
+@pytest.mark.parametrize(
+    "server_parameters",
+    [
+        {"url": "http://127.0.0.1:8000/mcp", "transport": "websocket"},
+        [
+            {"url": "http://127.0.0.1:8000/mcp"},
+            {"url": "http://127.0.0.1:8001/mcp", "transport": "websocket"},
+        ],
+    ],
+)
+def test_mcp_client_invalid_transport_raises(server_parameters):
+    """Invalid transport in either a single dict or a list should raise ValueError."""
+    with patch("mcpadapt.core.MCPAdapt") as mock_adapt:
+        with pytest.raises(ValueError, match="Unsupported transport: websocket"):
+            MCPClient(server_parameters, structured_output=False)
+    mock_adapt.assert_not_called()

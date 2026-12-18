@@ -105,21 +105,32 @@ class MCPClient:
             from mcpadapt.smolagents_adapter import SmolAgentsAdapter
         except ModuleNotFoundError:
             raise ModuleNotFoundError("Please install 'mcp' extra to use MCPClient: `pip install 'smolagents[mcp]'`")
-        if isinstance(server_parameters, dict):
-            transport = server_parameters.get("transport")
-            if transport is None:
-                transport = "streamable-http"
-                server_parameters["transport"] = transport
-            if transport not in {"sse", "streamable-http"}:
-                raise ValueError(
-                    f"Unsupported transport: {transport}. Supported transports are 'streamable-http' and 'sse'."
-                )
+        if isinstance(server_parameters, list):
+            server_parameters = [self._normalize_server_parameters(params) for params in server_parameters]
+        else:
+            server_parameters = self._normalize_server_parameters(server_parameters)
         adapter_kwargs = adapter_kwargs or {}
         self._adapter = MCPAdapt(
             server_parameters, SmolAgentsAdapter(structured_output=structured_output), **adapter_kwargs
         )
         self._tools: list[Tool] | None = None
         self.connect()
+
+    @staticmethod
+    def _normalize_server_parameters(
+        server_parameters: "StdioServerParameters" | dict[str, Any],
+    ) -> "StdioServerParameters" | dict[str, Any]:
+        """Apply the default streamable-http transport and validate URL dict configs."""
+        if not isinstance(server_parameters, dict):
+            return server_parameters
+        transport = server_parameters.get("transport")
+        if transport is None:
+            return {**server_parameters, "transport": "streamable-http"}
+        if transport not in {"sse", "streamable-http"}:
+            raise ValueError(
+                f"Unsupported transport: {transport}. Supported transports are 'streamable-http' and 'sse'."
+            )
+        return server_parameters
 
     def connect(self):
         """Connect to the MCP server and initialize the tools."""
