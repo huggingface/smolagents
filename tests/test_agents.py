@@ -488,9 +488,7 @@ class TestAgent:
         output = agent.run("Record two items.")
         assert output == "done"
         assert sorted(RECORDED_ITEMS) == ["first", "second"]
-        executed = [
-            tool_call.name for step in agent.memory.steps for tool_call in getattr(step, "tool_calls", [])
-        ]
+        executed = [tool_call.name for step in agent.memory.steps for tool_call in getattr(step, "tool_calls", [])]
         assert executed.count("record") == 2
         record_step = next(step for step in agent.memory.steps if getattr(step, "tool_calls", None))
         assert "first" in record_step.observations
@@ -513,9 +511,7 @@ class TestAgent:
                 raise RuntimeError("first call was not released")
             return item
 
-        agent = ToolCallingAgent(
-            tools=[ordered_echo], model=SharedIdToolCallModel("unused"), max_tool_threads=2
-        )
+        agent = ToolCallingAgent(tools=[ordered_echo], model=SharedIdToolCallModel("unused"), max_tool_threads=2)
         message = ChatMessage(
             role=MessageRole.ASSISTANT,
             tool_calls=[
