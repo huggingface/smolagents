@@ -247,6 +247,26 @@ class TestPullMessagesFromStep:
         assert messages[1].content == "Test answer"
         assert "Used tool test_tool" in messages[1].metadata["title"]
 
+    def test_action_step_with_two_tool_calls(self):
+        """Every call in a step gets its own card, in the order the step stored them."""
+        step = ActionStep(
+            step_number=2,
+            tool_calls=[
+                ToolCall(name="lookup_word", arguments={"word": "river"}, id="tool_call_1"),
+                ToolCall(name="lookup_text", arguments={"text": "bank"}, id="tool_call_2"),
+            ],
+            observations="Tool execution logs",
+            timing=Timing(start_time=1.0, end_time=2.5),
+            token_usage=TokenUsage(input_tokens=100, output_tokens=50),
+        )
+        messages = list(pull_messages_from_step(step))
+        tool_cards = [m for m in messages if (m.metadata or {}).get("title", "").startswith("\U0001f6e0")]
+        assert [card.metadata["title"] for card in tool_cards] == [
+            "\U0001f6e0\ufe0f Used tool lookup_word",
+            "\U0001f6e0\ufe0f Used tool lookup_text",
+        ]
+        assert [card.content for card in tool_cards] == ["{'word': 'river'}", "{'text': 'bank'}"]
+
     @pytest.mark.parametrize(
         "tool_name, args, expected",
         [
