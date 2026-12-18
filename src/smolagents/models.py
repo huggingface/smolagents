@@ -680,7 +680,6 @@ class VLLMModel(Model):
             raise ModuleNotFoundError("Please install 'vllm' extra to use VLLMModel: `pip install 'smolagents[vllm]'`")
 
         from vllm import LLM  # type: ignore
-        from vllm.transformers_utils.tokenizer import get_tokenizer  # type: ignore
 
         self.model_kwargs = model_kwargs or {}
         self.apply_chat_template_kwargs = apply_chat_template_kwargs or {}
@@ -688,7 +687,8 @@ class VLLMModel(Model):
         self.model_id = model_id
         self.model = LLM(model=model_id, **self.model_kwargs)
         assert self.model is not None
-        self.tokenizer = get_tokenizer(model_id)
+        # Reuse the engine's tokenizer: it was loaded with the same revision and settings as the model
+        self.tokenizer = self.model.get_tokenizer()
         self._is_vlm = False  # VLLMModel does not support vision models yet.
 
     def cleanup(self):
@@ -743,6 +743,8 @@ class VLLMModel(Model):
             tokenize=False,
             **self.apply_chat_template_kwargs,
         )
+        if isinstance(prompt, list):  # Some vLLM tokenizers (Mistral) return token ids despite tokenize=False
+            prompt = {"prompt_token_ids": prompt}
 
         sampling_params = SamplingParams(
             n=kwargs.get("n", 1),
@@ -881,6 +883,19 @@ class MLXModel(Model):
         )
 
 
+# Hub download settings that must apply to the tokenizer/processor as well as the model.
+# `subfolder` is deliberately excluded: models often keep their weights in a subfolder and the tokenizer at the root.
+_HUB_DOWNLOAD_KWARGS = (
+    "revision",
+    "code_revision",
+    "token",
+    "cache_dir",
+    "local_files_only",
+    "force_download",
+    "proxies",
+)
+
+
 class TransformersModel(Model):
     """A class that uses Hugging Face's Transformers library for language model interaction.
 
@@ -970,6 +985,8 @@ class TransformersModel(Model):
         self._is_vlm = False
         self.model_kwargs = model_kwargs or {}
         self.apply_chat_template_kwargs = apply_chat_template_kwargs or {}
+        # Load the tokenizer/processor with the same Hub settings as the model, so a pinned revision applies to all
+        hub_kwargs = {k: self.model_kwargs[k] for k in _HUB_DOWNLOAD_KWARGS if k in self.model_kwargs}
         try:
             self.model = AutoModelForImageTextToText.from_pretrained(
                 model_id,
@@ -978,7 +995,7 @@ class TransformersModel(Model):
                 trust_remote_code=trust_remote_code,
                 **self.model_kwargs,
             )
-            self.processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=trust_remote_code)
+            self.processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=trust_remote_code, **hub_kwargs)
             self._is_vlm = True
             self.streamer = TextIteratorStreamer(self.processor.tokenizer, skip_prompt=True, skip_special_tokens=True)  # type: ignore
 
@@ -991,7 +1008,9 @@ class TransformersModel(Model):
                     trust_remote_code=trust_remote_code,
                     **self.model_kwargs,
                 )
-                self.tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=trust_remote_code)
+                self.tokenizer = AutoTokenizer.from_pretrained(
+                    model_id, trust_remote_code=trust_remote_code, **hub_kwargs
+                )
                 self.streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)  # type: ignore
             else:
                 raise e

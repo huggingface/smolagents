@@ -38,6 +38,7 @@ from smolagents.models import (
     NvidiaModel,
     OpenAIModel,
     TransformersModel,
+    VLLMModel,
     agglomerate_stream_deltas,
     get_clean_message_list,
     get_tool_call_from_text,
@@ -1384,6 +1385,39 @@ class TestTransformersModel:
             assert mocks["transformers.AutoProcessor.from_pretrained"].call_args.args == ("test-model",)
             assert mocks["transformers.AutoProcessor.from_pretrained"].call_args.kwargs == {"trust_remote_code": True}
 
+    @pytest.mark.parametrize("is_vlm", [True, False])
+    def test_init_pinned_revision_applies_to_tokenizer_and_processor(self, is_vlm):
+        model_kwargs = {
+            "revision": "abc123",
+            "code_revision": "def456",
+            "token": "hf_xxx",
+            "cache_dir": "/tmp/cache",
+            "subfolder": "weights",
+        }
+        expected_hub_kwargs = {
+            "trust_remote_code": True,
+            "revision": "abc123",
+            "code_revision": "def456",
+            "token": "hf_xxx",
+            "cache_dir": "/tmp/cache",
+        }
+        vlm_kwargs = {} if is_vlm else {"side_effect": ValueError("Unrecognized configuration class")}
+        with (
+            patch("transformers.AutoModelForImageTextToText.from_pretrained", **vlm_kwargs) as vlm_model,
+            patch("transformers.AutoModelForCausalLM.from_pretrained") as causal_model,
+            patch("transformers.AutoProcessor.from_pretrained") as processor,
+            patch("transformers.AutoTokenizer.from_pretrained") as tokenizer,
+        ):
+            TransformersModel(
+                model_id="test-model", device_map="cpu", trust_remote_code=True, model_kwargs=model_kwargs
+            )
+        loaded_model, loaded_preprocessor = (vlm_model, processor) if is_vlm else (causal_model, tokenizer)
+        # The model gets every model_kwarg, the tokenizer/processor only the Hub download settings (not subfolder)
+        assert loaded_model.call_args.kwargs["subfolder"] == "weights"
+        assert loaded_model.call_args.kwargs["revision"] == "abc123"
+        assert loaded_preprocessor.call_args.args == ("test-model",)
+        assert loaded_preprocessor.call_args.kwargs == expected_hub_kwargs
+
     @staticmethod
     def _make_mock_transformers_model(generate_fn):
         from types import SimpleNamespace
@@ -1713,6 +1747,39 @@ def test_flatten_messages_as_text_for_all_models(
 def test_supports_stop_parameter(model_id, expected):
     """Test the supports_stop_parameter function with various model IDs"""
     assert supports_stop_parameter(model_id) == expected, f"Failed for model_id: {model_id}"
+
+
+class TestVLLMModel:
+    def test_init_uses_engine_tokenizer(self, monkeypatch):
+        # The engine loads the tokenizer with the model's revision: reuse it instead of downloading one from main
+        mock_llm_cls = MagicMock()
+        monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(LLM=mock_llm_cls))
+        with patch("smolagents.models._is_package_available", return_value=True):
+            model = VLLMModel(model_id="test-model", model_kwargs={"revision": "abc123", "trust_remote_code": True})
+        mock_llm_cls.assert_called_once_with(model="test-model", revision="abc123", trust_remote_code=True)
+        assert model.tokenizer is mock_llm_cls.return_value.get_tokenizer.return_value
+
+    @pytest.mark.parametrize(
+        "chat_template_output, expected_prompt",
+        [
+            ("formatted prompt", "formatted prompt"),
+            ([1, 2, 3], {"prompt_token_ids": [1, 2, 3]}),  # Mistral tokenizers may ignore tokenize=False
+        ],
+    )
+    def test_generate_supports_text_and_token_ids_prompts(self, chat_template_output, expected_prompt, monkeypatch):
+        mock_llm_cls = MagicMock()
+        mock_sampling_params = SimpleNamespace(StructuredOutputsParams=MagicMock())
+        monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(LLM=mock_llm_cls, SamplingParams=MagicMock()))
+        monkeypatch.setitem(sys.modules, "vllm.sampling_params", mock_sampling_params)
+        mock_llm = mock_llm_cls.return_value
+        mock_llm.get_tokenizer.return_value.apply_chat_template.return_value = chat_template_output
+        mock_output = SimpleNamespace(text="Hello!", token_ids=[4, 5])
+        mock_llm.generate.return_value = [SimpleNamespace(prompt_token_ids=[1, 2, 3], outputs=[mock_output])]
+        with patch("smolagents.models._is_package_available", return_value=True):
+            model = VLLMModel(model_id="test-model")
+        result = model.generate([ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "Hi"}])])
+        assert mock_llm.generate.call_args.args == (expected_prompt,)
+        assert result.content == "Hello!"
 
 
 class TestGetToolCallFromText:
