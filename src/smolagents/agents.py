@@ -1838,4 +1838,4 @@ class CodeAgent(MultiStepAgent):
 AGENT_REGISTRY = {
     "ToolCallingAgent": ToolCallingAgent,
     "CodeAgent": CodeAgent,
-            }
+}
