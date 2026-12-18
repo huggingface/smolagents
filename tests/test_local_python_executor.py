@@ -762,6 +762,42 @@ simple_set = {
         with pytest.raises(InterpreterError, match=re.escape(message)):
             evaluate_python_code(code, BASE_PYTHON_TOOLS, state={})
 
+    def test_fixed_length_unpacking_does_not_exhaust_iterator(self):
+        it = iter([1, 2, 3, 4, 5])
+        with pytest.raises(InterpreterError, match=re.escape("too many values to unpack (expected 2)")):
+            evaluate_python_code("a, b = it", BASE_PYTHON_TOOLS, state={"it": it})
+        assert list(it) == [4, 5]
+
+    def test_fixed_length_unpacking_stops_before_later_iterator_error(self):
+        pulls = 0
+
+        def guarded():
+            nonlocal pulls
+            for i in range(1, 4):
+                pulls += 1
+                yield i
+            pulls += 1
+            raise RuntimeError("unexpected fourth pull")
+
+        with pytest.raises(InterpreterError, match=re.escape("too many values to unpack (expected 2)")):
+            evaluate_python_code("a, b = src", BASE_PYTHON_TOOLS, state={"src": guarded()})
+        assert pulls == 3
+
+        with pytest.raises(InterpreterError, match=re.escape("too many values to unpack (expected 2)")):
+            evaluate_python_code("a, b = map(int, ['1', '2', '3', 'bad'])", BASE_PYTHON_TOOLS, state={})
+
+    def test_fixed_length_unpacking_rejects_infinite_iterator(self):
+        import itertools
+
+        with pytest.raises(InterpreterError, match=re.escape("too many values to unpack (expected 2)")):
+            evaluate_python_code("a, b = src", BASE_PYTHON_TOOLS, state={"src": itertools.count()})
+
+    def test_starred_unpacking_still_consumes_full_iterator(self):
+        it = iter([1, 2, 3, 4, 5])
+        result, _ = evaluate_python_code("a, *b = it\n(a, b)", BASE_PYTHON_TOOLS, state={"it": it})
+        assert result == (1, [2, 3, 4, 5])
+        assert list(it) == []
+
     def test_unpacking_getitem_only_iterable(self):
         class GetItemOnly:
             def __getitem__(self, index):
