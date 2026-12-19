@@ -1,4 +1,5 @@
 import ast
+import re
 from textwrap import dedent
 
 import pytest
@@ -12,7 +13,6 @@ from smolagents.default_tools import (
 )
 from smolagents.tool_validation import MethodChecker, validate_tool_attributes
 from smolagents.tools import Tool, tool
-
 
 UNDEFINED_VARIABLE = "undefined_variable"
 
@@ -139,6 +139,78 @@ class InvalidToolUndefinedNames(Tool):
 def test_validate_tool_attributes_exceptions(tool_class, expected_error):
     with pytest.raises(ValueError, match=expected_error):
         validate_tool_attributes(tool_class)
+
+
+class InvalidToolRequiredKwonlyParam(Tool):
+    name = "invalid_tool"
+    description = "Tool with a required keyword-only init parameter"
+    inputs = {"input": {"type": "string", "description": "input"}}
+    output_type = "string"
+
+    def __init__(self, *, api_key):  # No default value
+        super().__init__()
+
+    def forward(self, input: str) -> str:
+        return input
+
+
+class InvalidToolRequiredPosonlyParam(Tool):
+    name = "invalid_tool"
+    description = "Tool with a required positional-only init parameter"
+    inputs = {"input": {"type": "string", "description": "input"}}
+    output_type = "string"
+
+    def __init__(self, endpoint, /):  # No default value
+        super().__init__()
+
+    def forward(self, input: str) -> str:
+        return input
+
+
+class InvalidToolNonLiteralKwonlyDefault(Tool):
+    name = "invalid_tool"
+    description = "Tool with a non-literal keyword-only default parameter value"
+    inputs = {"input": {"type": "string", "description": "input"}}
+    output_type = "string"
+
+    def __init__(self, *, default_param=UNDEFINED_VARIABLE):  # UNDEFINED_VARIABLE as default is non-literal
+        super().__init__()
+
+    def forward(self, input: str) -> str:
+        return input
+
+
+class ValidToolPosonlyKwonlyDefaults(Tool):
+    name = "valid_tool"
+    description = "Tool with positional-only and keyword-only init parameters that have literal defaults"
+    inputs = {"input": {"type": "string", "description": "input"}}
+    output_type = "string"
+
+    def __init__(self, endpoint="https://example.com", /, optional_param="default", *args, flag=True, **kwargs):
+        super().__init__()
+
+    def forward(self, input: str) -> str:
+        return input
+
+
+@pytest.mark.parametrize(
+    "tool_class, expected_error",
+    [
+        (InvalidToolRequiredKwonlyParam, "found required parameters: api_key"),
+        (InvalidToolRequiredPosonlyParam, "found required parameters: endpoint"),
+        (
+            InvalidToolNonLiteralKwonlyDefault,
+            "Parameters in __init__ must have literal default values, found non-literal defaults: default_param",
+        ),
+    ],
+)
+def test_validate_tool_attributes_init_parameter_kinds(tool_class, expected_error):
+    with pytest.raises(ValueError, match=re.escape(expected_error)):
+        validate_tool_attributes(tool_class)
+
+
+def test_validate_tool_attributes_posonly_kwonly_defaults_valid():
+    assert validate_tool_attributes(ValidToolPosonlyKwonlyDefaults) is None
 
 
 class MultipleAssignmentsTool(Tool):
