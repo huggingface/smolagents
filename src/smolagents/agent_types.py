@@ -15,6 +15,7 @@
 import logging
 import os
 import pathlib
+import shutil
 import tempfile
 import uuid
 from io import BytesIO
@@ -143,8 +144,13 @@ class AgentImage(AgentType, PIL.Image.Image):
 
         if self._raw is not None:
             directory = tempfile.mkdtemp()
-            self._path = os.path.join(directory, str(uuid.uuid4()) + ".png")
-            self._raw.save(self._path, format="png")
+            path = os.path.join(directory, str(uuid.uuid4()) + ".png")
+            try:
+                self._raw.save(path, format="png")
+            except BaseException:
+                shutil.rmtree(directory, ignore_errors=True)
+                raise
+            self._path = path
             return self._path
 
         if self._tensor is not None:
@@ -156,9 +162,13 @@ class AgentImage(AgentType, PIL.Image.Image):
             img = PIL.Image.fromarray((255 - array * 255).astype(np.uint8))
 
             directory = tempfile.mkdtemp()
-            self._path = os.path.join(directory, str(uuid.uuid4()) + ".png")
-            img.save(self._path, format="png")
-
+            path = os.path.join(directory, str(uuid.uuid4()) + ".png")
+            try:
+                img.save(path, format="png")
+            except BaseException:
+                shutil.rmtree(directory, ignore_errors=True)
+                raise
+            self._path = path
             return self._path
 
     def save(self, output_bytes, format: str = None, **params):
@@ -246,8 +256,13 @@ class AgentAudio(AgentType, str):
 
         if self._tensor is not None:
             directory = tempfile.mkdtemp()
-            self._path = os.path.join(directory, str(uuid.uuid4()) + ".wav")
-            sf.write(self._path, self._tensor, samplerate=self.samplerate)
+            path = os.path.join(directory, str(uuid.uuid4()) + ".wav")
+            try:
+                sf.write(path, self._tensor, samplerate=self.samplerate)
+            except BaseException:
+                shutil.rmtree(directory, ignore_errors=True)
+                raise
+            self._path = path
             return self._path
 
 
