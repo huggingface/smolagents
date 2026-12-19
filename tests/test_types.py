@@ -116,3 +116,71 @@ class AgentTextTests(unittest.TestCase):
 
         self.assertEqual(string, agent_type.to_string())
         self.assertEqual(string, agent_type.to_raw())
+
+
+class AgentImagePilCompatTests(unittest.TestCase):
+    def test_pil_operations_on_wrapped_image(self):
+        raw = PIL.Image.new("RGB", (7, 11), color="red")
+        wrapped = AgentImage(raw)
+
+        self.assertIsInstance(wrapped, PIL.Image.Image)
+        self.assertEqual(wrapped.size, (7, 11))
+        self.assertEqual(wrapped.width, 7)
+        self.assertEqual(wrapped.height, 11)
+        self.assertEqual(wrapped.mode, "RGB")
+        self.assertEqual(wrapped.getpixel((0, 0)), (255, 0, 0))
+        self.assertEqual(wrapped.resize((14, 22)).size, (14, 22))
+        self.assertEqual(wrapped.crop((0, 0, 3, 3)).size, (3, 3))
+
+        rewrapped = AgentImage(wrapped)
+        self.assertEqual(rewrapped.size, (7, 11))
+        self.assertEqual(rewrapped.getpixel((0, 0)), (255, 0, 0))
+
+    def test_pil_operations_from_bytes(self):
+        from io import BytesIO
+
+        buf = BytesIO()
+        PIL.Image.new("RGB", (5, 9), color="blue").save(buf, format="PNG")
+        wrapped = AgentImage(buf.getvalue())
+
+        self.assertEqual(wrapped.size, (5, 9))
+        self.assertEqual(wrapped.mode, "RGB")
+        self.assertEqual(wrapped.getpixel((0, 0)), (0, 0, 255))
+
+    def test_sanitized_tool_output_supports_pil_operations(self):
+        from smolagents import Tool
+
+        class GenerateImage(Tool):
+            name = "generate_image"
+            description = "Generate an RGB image."
+            inputs = {}
+            output_type = "image"
+
+            def forward(self):
+                return PIL.Image.new("RGB", (7, 11), color="red")
+
+        wrapped = GenerateImage()(sanitize_inputs_outputs=True)
+        self.assertIsInstance(wrapped, AgentImage)
+        self.assertIsInstance(wrapped, PIL.Image.Image)
+        self.assertEqual(wrapped.size, (7, 11))
+        self.assertEqual(wrapped.mode, "RGB")
+        self.assertEqual(wrapped.getpixel((0, 0)), (255, 0, 0))
+        self.assertEqual(wrapped.resize((14, 22)).size, (14, 22))
+        self.assertEqual(wrapped.crop((0, 0, 3, 3)).size, (3, 3))
+
+    @require_torch
+    def test_pil_operations_from_numpy_and_tensor(self):
+        import numpy as np
+        import torch
+
+        wrapped_np = AgentImage(np.zeros((4, 6, 3)))
+        self.assertEqual(wrapped_np.size, (6, 4))
+        self.assertEqual(wrapped_np.mode, "RGB")
+        self.assertEqual(wrapped_np.getpixel((0, 0)), (255, 255, 255))
+        self.assertEqual(wrapped_np.resize((12, 8)).size, (12, 8))
+        self.assertEqual(wrapped_np.to_raw().size, (6, 4))
+
+        wrapped_tensor = AgentImage(torch.zeros((4, 6, 3)))
+        self.assertEqual(wrapped_tensor.size, (6, 4))
+        self.assertEqual(wrapped_tensor.mode, "RGB")
+        self.assertEqual(wrapped_tensor.getpixel((0, 0)), (255, 255, 255))

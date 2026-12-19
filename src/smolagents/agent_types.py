@@ -108,6 +108,21 @@ class AgentImage(AgentType, PIL.Image.Image):
         if self._path is None and self._raw is None and self._tensor is None:
             raise TypeError(f"Unsupported type for {self.__class__.__name__}: {type(value)}")
 
+        if self._raw is not None:
+            self._sync_pil_state(self._raw)
+        elif self._tensor is not None:
+            self.to_raw()
+
+    def _sync_pil_state(self, image: PIL.Image.Image) -> None:
+        image.load()
+        self.im = image.im
+        self._mode = image.mode
+        self._size = image.size
+        self.palette = image.palette
+        self.info = image.info.copy()
+        self.readonly = image.readonly
+        self._exif = getattr(image, "_exif", None)
+
     def _ipython_display_(self, include=None, exclude=None):
         """
         Displays correctly this type in an ipython notebook (ipython, colab, jupyter, ...)
@@ -125,13 +140,16 @@ class AgentImage(AgentType, PIL.Image.Image):
 
         if self._path is not None:
             self._raw = PIL.Image.open(self._path)
+            self._sync_pil_state(self._raw)
             return self._raw
 
         if self._tensor is not None:
             import numpy as np
 
             array = self._tensor.cpu().detach().numpy()
-            return PIL.Image.fromarray((255 - array * 255).astype(np.uint8))
+            self._raw = PIL.Image.fromarray((255 - array * 255).astype(np.uint8))
+            self._sync_pil_state(self._raw)
+            return self._raw
 
     def to_string(self):
         """
