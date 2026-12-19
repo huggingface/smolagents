@@ -391,6 +391,23 @@ with ToolCollection.from_mcp({"url": "http://127.0.0.1:8000/mcp", "transport": "
     agent.run("Please find a remedy for hangover.")
 ```
 
+Here is a worked example with a hosted remote MCP server: [Floo](https://getfloo.com/docs/guides/mcp), a platform that runs agents' web apps in production (hosting, Postgres, auth, scheduled jobs and storage). Its MCP server is remote, so there is nothing to install locally: authenticate with your Floo API key, passed as a Bearer token in the `headers` parameter, and your agent gets tools to create and deploy apps, inspect logs, and set environment variables:
+```py
+import os
+
+from smolagents import ToolCollection, CodeAgent
+
+server_parameters = {
+    "url": "https://api.getfloo.com/mcp",
+    "transport": "streamable-http",
+    "headers": {"Authorization": f"Bearer {os.environ['FLOO_KEY']}"},
+}
+
+with ToolCollection.from_mcp(server_parameters, trust_remote_code=True) as tool_collection:
+    agent = CodeAgent(tools=[*tool_collection.tools], model=model, add_base_tools=True)
+    agent.run("Create a Floo app for a guestbook with a Postgres database and deploy it.")
+```
+
 #### Tool Collection from a collection in the Hub
 
 You can leverage it with the slug of the collection you want to use.
