@@ -1384,6 +1384,14 @@ class ToolCallingAgent(MultiStepAgent):
             yield tool_call
             parallel_calls.append(tool_call)
 
+        # Reject a mixed batch before running any tool: otherwise side-effecting
+        # calls would execute even though the step is later marked as failed.
+        if len(parallel_calls) > 1 and any(call.name == "final_answer" for call in parallel_calls.values()):
+            raise AgentExecutionError(
+                "If you want to return an answer, please do not perform any other tool calls than the final answer tool call!",
+                self.logger,
+            )
+
         # Helper function to process a single tool call
         def process_single_tool_call(tool_call: ToolCall) -> ToolOutput:
             tool_name = tool_call.name
