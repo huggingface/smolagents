@@ -214,12 +214,22 @@ def validate_tool_attributes(cls, check_imports: bool = True) -> None:
                         f"Class attribute 'name' must be a valid Python identifier and not a reserved keyword, found '{node.value.value}'"
                     )
 
-        def _check_init_function_parameters(self, node):
-            # Check defaults in parameters
-            for arg, default in reversed(list(zip_longest(reversed(node.args.args), reversed(node.args.defaults)))):
+                def _check_init_function_parameters(self, node):
+            # Check defaults in parameters.
+            # `defaults` aligns with the tail of the combined positional-only and
+            # positional-or-keyword lists, so both kinds are checked together.
+            positional_args = node.args.posonlyargs + node.args.args
+            for arg, default in reversed(list(zip_longest(reversed(positional_args), reversed(node.args.defaults)))):
                 if default is None:
                     if arg.arg != "self":
                         self.non_defaults.add(arg.arg)
+                elif not isinstance(default, (ast.Constant, ast.Dict, ast.List, ast.Set)):
+                    self.non_literal_defaults.add(arg.arg)
+            # Keyword-only parameters carry their own defaults in `kw_defaults`,
+            # where a parameter without a default is stored as None.
+            for arg, default in zip(node.args.kwonlyargs, node.args.kw_defaults):
+                if default is None:
+                    self.non_defaults.add(arg.arg)
                 elif not isinstance(default, (ast.Constant, ast.Dict, ast.List, ast.Set)):
                     self.non_literal_defaults.add(arg.arg)
 
