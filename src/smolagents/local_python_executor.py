@@ -481,6 +481,9 @@ def evaluate_while(
 ) -> None:
     iterations = 0
     while evaluate_ast(while_loop.test, state, static_tools, custom_tools, authorized_imports):
+        iterations += 1
+        if iterations > MAX_WHILE_ITERATIONS:
+            raise InterpreterError(f"Maximum number of {MAX_WHILE_ITERATIONS} iterations in While loop exceeded")
         for node in while_loop.body:
             try:
                 evaluate_ast(node, state, static_tools, custom_tools, authorized_imports)
@@ -488,9 +491,6 @@ def evaluate_while(
                 return None
             except ContinueException:
                 break
-        iterations += 1
-        if iterations > MAX_WHILE_ITERATIONS:
-            raise InterpreterError(f"Maximum number of {MAX_WHILE_ITERATIONS} iterations in While loop exceeded")
     return None
 
 
