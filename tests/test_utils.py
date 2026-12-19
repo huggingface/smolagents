@@ -29,6 +29,7 @@ from smolagents.utils import (
     is_valid_name,
     parse_code_blobs,
     parse_json_blob,
+    truncate_content,
 )
 
 
@@ -515,6 +516,35 @@ def test_parse_json_blob_with_invalid_json(raw_json):
 def test_is_valid_name(name, expected):
     """Test the is_valid_name function with various inputs."""
     assert is_valid_name(name) is expected
+
+
+@pytest.mark.parametrize("max_length", [0, -1, -100])
+def test_truncate_content_non_positive_max_length_drops_content(max_length):
+    """A non-positive budget must not retain any original content."""
+    content = "x" * 200
+    result = truncate_content(content, max_length=max_length)
+    assert content not in result
+    assert "x" not in result
+
+
+def test_truncate_content_positive_max_length_unchanged():
+    content = "x" * 50 + "y" * 50
+    result = truncate_content(content, max_length=20)
+    assert result == (
+        content[:10] + "\n..._This content has been truncated to stay below 20 characters_...\n" + content[-10:]
+    )
+
+
+@pytest.mark.parametrize("max_length", [1, 3, 21])
+def test_truncate_content_preserves_odd_positive_budget(max_length):
+    """An odd positive budget must keep its extra character in the suffix."""
+    content = "abcdefghijklmnopqrstuvwxyz"
+    expected = (
+        content[: max_length // 2]
+        + f"\n..._This content has been truncated to stay below {max_length} characters_...\n"
+        + content[-((max_length + 1) // 2) :]
+    )
+    assert truncate_content(content, max_length=max_length) == expected
 
 
 def test_agent_gradio_app_template_excludes_class_keyword():
