@@ -1726,6 +1726,8 @@ def test_flatten_messages_as_text_for_all_models(
         ("oci/xai.grok-3-mini", False),
         # Supported models
         ("o3-mini", True),
+        ("o3-mini-2025-01-31", True),
+        ("openai/o3-mini-2025-01-31", True),
         ("gpt-4", True),
         ("claude-3-5-sonnet", True),
         ("mistral-large", True),

@@ -445,7 +445,8 @@ def supports_stop_parameter(model_id: str) -> bool:
         bool: True if the model supports the stop parameter, False otherwise
     """
     model_name = model_id.split("/")[-1]
-    if model_name == "o3-mini":
+    # o3-mini accepts `stop`, including its dated snapshots like o3-mini-2025-01-31
+    if re.fullmatch(r"o3-mini(-\d{4}-\d{2}-\d{2})?", model_name):
         return True
     # o3* (except mini), o4*, all grok-* models, and the gpt-5* family (including versioned variants) don't support stop parameter
     openai_model_pattern = r"(o3(?:$|[-.].*)|o4(?:$|[-.].*)|gpt-5.*)"
