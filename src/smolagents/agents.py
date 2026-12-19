@@ -15,6 +15,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import importlib
+import inspect
 import json
 import os
 import tempfile
@@ -97,6 +98,21 @@ from .utils import (
 
 
 logger = getLogger(__name__)
+
+
+def _accepts_agent_keyword(check_function: Callable) -> bool:
+    """Whether a final answer check can be called with the agent keyword.
+
+    Checks written for the earlier `(final_answer, memory)` signature do not accept it, and passing it anyway turns a
+    valid answer into a TypeError. Anything whose signature cannot be read is given the keyword, as before.
+    """
+    try:
+        parameters = inspect.signature(check_function).parameters
+    except (TypeError, ValueError):
+        return True
+    if "agent" in parameters:
+        return True
+    return any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values())
 
 
 def populate_template(template: str, variables: dict[str, Any]) -> str:
@@ -615,9 +631,19 @@ You have been provided with these additional arguments, that you can access dire
     def _validate_final_answer(self, final_answer: Any):
         for check_function in self.final_answer_checks:
             try:
-                assert check_function(final_answer, self.memory, agent=self)
+                assert self._run_final_answer_check(check_function, final_answer)
             except Exception as e:
                 raise AgentError(f"Check {check_function.__name__} failed with error: {e}", self.logger)
+
+    def _run_final_answer_check(self, check_function: Callable, final_answer: Any) -> bool:
+        """Call a final answer check, passing the agent only when the check takes it.
+
+        Checks written before the agent keyword existed take `(final_answer, memory)` and would raise TypeError if
+        the keyword were passed unconditionally.
+        """
+        if _accepts_agent_keyword(check_function):
+            return check_function(final_answer, self.memory, agent=self)
+        return check_function(final_answer, self.memory)
 
     def _finalize_step(self, memory_step: ActionStep | PlanningStep | FinalAnswerStep):
         if not isinstance(memory_step, FinalAnswerStep):

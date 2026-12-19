@@ -797,6 +797,17 @@ nested_answer()
         assert len([step for step in agent.memory.steps if isinstance(step, ActionStep)]) == 2
         assert error_string not in str(agent.write_memory_to_messages())
 
+    def test_final_answer_check_without_agent_parameter(self):
+        """A check written for the older (final_answer, memory) signature still accepts a valid answer."""
+
+        def check_without_agent(final_answer, memory):
+            return final_answer == 7.2904
+
+        agent = CodeAgent(model=FakeCodeModel(), tools=[], final_answer_checks=[check_without_agent])
+        output = agent.run("Dummy task.")
+        assert output == 7.2904
+        assert len([step for step in agent.memory.steps if isinstance(step, ActionStep)]) == 2
+
     def test_final_answer_checks_with_agent_access(self):
         """Test that final answer checks can access agent properties."""
 
