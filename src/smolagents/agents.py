@@ -617,7 +617,8 @@ You have been provided with these additional arguments, that you can access dire
             try:
                 assert check_function(final_answer, self.memory, agent=self)
             except Exception as e:
-                raise AgentError(f"Check {check_function.__name__} failed with error: {e}", self.logger)
+                check_name = getattr(check_function, "__name__", type(check_function).__name__)
+                raise AgentError(f"Check {check_name} failed with error: {e}", self.logger)
 
     def _finalize_step(self, memory_step: ActionStep | PlanningStep | FinalAnswerStep):
         if not isinstance(memory_step, FinalAnswerStep):

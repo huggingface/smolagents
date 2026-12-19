@@ -21,6 +21,7 @@ import uuid
 from collections.abc import Generator
 from contextlib import nullcontext as does_not_raise
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from textwrap import dedent
 from threading import Event
@@ -796,6 +797,32 @@ nested_answer()
         assert output == 7.2904  # Check that output is correct
         assert len([step for step in agent.memory.steps if isinstance(step, ActionStep)]) == 2
         assert error_string not in str(agent.write_memory_to_messages())
+
+    @pytest.mark.parametrize("use_partial", [False, True])
+    def test_rejected_final_answer_reaches_fallback(self, use_partial):
+        def reject(answer, memory, *, agent):
+            return False
+
+        model = MagicMock()
+        model.generate.side_effect = [
+            ChatMessage(
+                role=MessageRole.ASSISTANT,
+                tool_calls=[
+                    ChatMessageToolCall(
+                        id="call_0",
+                        type="function",
+                        function=ChatMessageToolCallFunction(name="final_answer", arguments={"answer": "draft"}),
+                    )
+                ],
+            ),
+            ChatMessage(role=MessageRole.ASSISTANT, content="fallback"),
+        ]
+        check = partial(reject) if use_partial else reject
+        agent = ToolCallingAgent(tools=[], model=model, final_answer_checks=[check], max_steps=1)
+
+        assert agent.run("offline") == "fallback"
+        assert isinstance(agent.memory.steps[1].error, AgentError)
+        assert "failed with error" in str(agent.memory.steps[1].error)
 
     def test_final_answer_checks_with_agent_access(self):
         """Test that final answer checks can access agent properties."""
