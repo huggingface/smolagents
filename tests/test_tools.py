@@ -12,7 +12,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import gc
 import inspect
+import linecache
 import os
 import warnings
 from textwrap import dedent
@@ -605,6 +607,79 @@ class TestTool:
         # Verify functionality
         test_input = "Hello, world!"
         assert recreated_tool(test_input) == test_input.upper()
+
+    @pytest.mark.parametrize("fixture_name", ["boolean_default_tool_class", "boolean_default_tool_function"])
+    def test_tool_from_dict_can_be_serialized_again(self, fixture_name, request, tmp_path):
+        """Test that a tool created from its code can be converted to dict and saved again"""
+        tool_dict = request.getfixturevalue(fixture_name).to_dict()
+        recreated_tool = Tool.from_dict(tool_dict)
+        assert recreated_tool.to_dict() == tool_dict
+        recreated_tool.save(tmp_path, make_gradio_app=False)
+        assert (tmp_path / "tool.py").read_text(encoding="utf-8") == tool_dict["code"]
+
+    def test_tool_from_code_invalid_tool_raises_validation_error_when_serialized(self):
+        """Test that a tool created from code that cannot be saved reports the validation error"""
+        tool_code = dedent("""
+            from smolagents import Tool
+
+            class ComplexAttributeTool(Tool):
+                name = "complex_attribute_tool"
+                description = "A tool with a class attribute that is not a literal"
+                inputs = {}
+                output_type = "string"
+                prefix = str(1)
+
+                def forward(self) -> str:
+                    return self.prefix
+            """)
+        tool = Tool.from_code(tool_code)
+        with pytest.raises(ValueError, match="Complex attributes should be defined in __init__.*prefix"):
+            tool.to_dict()
+
+    def test_tool_from_code_releases_source_after_collection(self, boolean_default_tool_function):
+        tool_dict = boolean_default_tool_function.to_dict()
+        first = Tool.from_dict(tool_dict)
+        second = Tool.from_dict(tool_dict)
+        method = first.forward
+        filename = method.__code__.co_filename
+
+        del first
+        gc.collect()
+        assert inspect.getsource(method)
+        del method
+        gc.collect()
+        assert filename not in linecache.cache
+        assert second.to_dict() == tool_dict
+
+    def test_tool_from_code_duplicate_class_name_matches_executed_definition(self):
+        """Test that conditional duplicate class definitions attach the executed class source."""
+        tool_code = dedent("""
+            from smolagents import Tool
+
+            if False:
+                class ConditionalTool(Tool):
+                    name = "conditional_tool"
+                    description = "Untaken branch with invalid complex attribute"
+                    inputs = {}
+                    output_type = "string"
+                    prefix = str(1)
+
+                    def forward(self) -> str:
+                        return self.prefix
+            else:
+                class ConditionalTool(Tool):
+                    name = "conditional_tool"
+                    description = "Executed valid branch"
+                    inputs = {}
+                    output_type = "string"
+
+                    def forward(self) -> str:
+                        return "ok"
+            """)
+        tool = Tool.from_code(tool_code)
+        tool_dict = tool.to_dict()
+        assert 'description = "Executed valid branch"' in tool_dict["code"]
+        assert "prefix = str(1)" not in tool_dict["code"]
 
     def test_tool_from_dict_invalid(self):
         # Missing code key
