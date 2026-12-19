@@ -2561,6 +2561,39 @@ class TestLocalPythonExecutor:
         result = executor(code).output
         assert result is expected_result
 
+    def test_callable_property_evaluated_once(self):
+        class Router:
+            def __init__(self):
+                self.reads = []
+                self.calls = []
+
+            @property
+            def next_handler(self):
+                label = ("first", "second")[len(self.reads)]
+                self.reads.append(label)
+
+                def handler(value):
+                    self.calls.append((label, value))
+                    return f"{label}:{value}"
+
+                return handler
+
+        obj = Router()
+        executor = LocalPythonExecutor([])
+        executor.send_tools({})
+        executor.send_variables({"obj": obj})
+        result = executor("obj.next_handler(21)").output
+        assert result == "first:21"
+        assert obj.reads == ["first"]
+        assert obj.calls == [("first", 21)]
+
+    def test_missing_attribute_call_raises_interpreter_error(self):
+        executor = LocalPythonExecutor([])
+        executor.send_tools({})
+        executor.send_variables({"obj": object()})
+        with pytest.raises(InterpreterError, match="has no attribute missing"):
+            executor("obj.missing()")
+
 
 class TestLocalPythonExecutorSecurity:
     @pytest.mark.parametrize(

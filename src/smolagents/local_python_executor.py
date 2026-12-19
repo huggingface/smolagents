@@ -904,9 +904,10 @@ def evaluate_call(
     elif isinstance(call.func, ast.Attribute):
         obj = evaluate_ast(call.func.value, state, static_tools, custom_tools, authorized_imports)
         func_name = call.func.attr
-        if not hasattr(obj, func_name):
-            raise InterpreterError(f"Object {obj} has no attribute {func_name}")
-        func = getattr(obj, func_name)
+        try:
+            func = getattr(obj, func_name)
+        except AttributeError as e:
+            raise InterpreterError(f"Object {obj} has no attribute {func_name}") from e
     elif isinstance(call.func, ast.Name):
         func_name = call.func.id
         if func_name in state:
