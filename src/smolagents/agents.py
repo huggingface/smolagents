@@ -24,6 +24,7 @@ import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing
 from contextvars import copy_context
 from dataclasses import dataclass
 from logging import getLogger
@@ -554,11 +555,14 @@ You have been provided with these additional arguments, that you can access dire
             ):
                 planning_start_time = time.time()
                 planning_step = None
-                for element in self._generate_planning_step(
-                    task, is_first_step=len(self.memory.steps) == 1, step=self.step_number
-                ):  # Don't use the attribute step_number here, because there can be steps from previous runs
-                    yield element
-                    planning_step = element
+                with closing(
+                    self._generate_planning_step(
+                        task, is_first_step=len(self.memory.steps) == 1, step=self.step_number
+                    )  # Don't use the attribute step_number here, because there can be steps from previous runs
+                ) as elements:
+                    for element in elements:
+                        yield element
+                        planning_step = element
                 assert isinstance(planning_step, PlanningStep)  # Last yielded element should be a PlanningStep
                 planning_end_time = time.time()
                 planning_step.timing = Timing(
@@ -577,21 +581,22 @@ You have been provided with these additional arguments, that you can access dire
             )
             self.logger.log_rule(f"Step {self.step_number}", level=LogLevel.INFO)
             try:
-                for output in self._step_stream(action_step):
-                    # Yield all
-                    yield output
+                with closing(self._step_stream(action_step)) as outputs:
+                    for output in outputs:
+                        # Yield all
+                        yield output
 
-                    if isinstance(output, ActionOutput) and output.is_final_answer:
-                        final_answer = output.output
-                        self.logger.log(
-                            Text(f"Final answer: {final_answer}", style=f"bold {YELLOW_HEX}"),
-                            level=LogLevel.INFO,
-                        )
+                        if isinstance(output, ActionOutput) and output.is_final_answer:
+                            final_answer = output.output
+                            self.logger.log(
+                                Text(f"Final answer: {final_answer}", style=f"bold {YELLOW_HEX}"),
+                                level=LogLevel.INFO,
+                            )
 
-                        if self.final_answer_checks:
-                            self._validate_final_answer(final_answer)
-                        returned_final_answer = True
-                        action_step.is_final_answer = True
+                            if self.final_answer_checks:
+                                self._validate_final_answer(final_answer)
+                            returned_final_answer = True
+                            action_step.is_final_answer = True
 
             except AgentGenerationError as e:
                 # Agent generation errors are not caused by a Model error but an implementation error: so we should raise them and exit.
@@ -661,7 +666,10 @@ You have been provided with these additional arguments, that you can access dire
                 plan_message_content = ""
                 output_stream = self.model.generate_stream(input_messages, stop_sequences=["<end_plan>"])  # type: ignore
                 input_tokens, output_tokens = 0, 0
-                with Live("", console=self.logger.console, vertical_overflow="visible") as live:
+                with (
+                    closing(output_stream),
+                    Live("", console=self.logger.console, vertical_overflow="visible") as live,
+                ):
                     for event in output_stream:
                         if event.content is not None:
                             plan_message_content += event.content
@@ -716,11 +724,16 @@ You have been provided with these additional arguments, that you can access dire
             if self.stream_outputs and hasattr(self.model, "generate_stream"):
                 plan_message_content = ""
                 input_tokens, output_tokens = 0, 0
-                with Live("", console=self.logger.console, vertical_overflow="visible") as live:
-                    for event in self.model.generate_stream(
-                        input_messages,
-                        stop_sequences=["<end_plan>"],
-                    ):  # type: ignore
+                with (
+                    closing(
+                        self.model.generate_stream(
+                            input_messages,
+                            stop_sequences=["<end_plan>"],
+                        )  # type: ignore
+                    ) as event_stream,
+                    Live("", console=self.logger.console, vertical_overflow="visible") as live,
+                ):
+                    for event in event_stream:
                         if event.content is not None:
                             plan_message_content += event.content
                             live.update(Markdown(plan_message_content))
@@ -1299,7 +1312,10 @@ class ToolCallingAgent(MultiStepAgent):
                 )
 
                 chat_message_stream_deltas: list[ChatMessageStreamDelta] = []
-                with Live("", console=self.logger.console, vertical_overflow="visible") as live:
+                with (
+                    closing(output_stream),
+                    Live("", console=self.logger.console, vertical_overflow="visible") as live,
+                ):
                     for event in output_stream:
                         chat_message_stream_deltas.append(event)
                         live.update(
@@ -1335,26 +1351,27 @@ class ToolCallingAgent(MultiStepAgent):
             for tool_call in chat_message.tool_calls:
                 tool_call.function.arguments = parse_json_if_needed(tool_call.function.arguments)
         final_answer, got_final_answer = None, False
-        for output in self.process_tool_calls(chat_message, memory_step):
-            yield output
-            if isinstance(output, ToolOutput):
-                if output.is_final_answer:
-                    if len(chat_message.tool_calls) > 1:
-                        raise AgentExecutionError(
-                            "If you want to return an answer, please do not perform any other tool calls than the final answer tool call!",
-                            self.logger,
-                        )
-                    if got_final_answer:
-                        raise AgentToolExecutionError(
-                            "You returned multiple final answers. Please return only one single final answer!",
-                            self.logger,
-                        )
-                    final_answer = output.output
-                    got_final_answer = True
+        with closing(self.process_tool_calls(chat_message, memory_step)) as tool_outputs:
+            for output in tool_outputs:
+                yield output
+                if isinstance(output, ToolOutput):
+                    if output.is_final_answer:
+                        if len(chat_message.tool_calls) > 1:
+                            raise AgentExecutionError(
+                                "If you want to return an answer, please do not perform any other tool calls than the final answer tool call!",
+                                self.logger,
+                            )
+                        if got_final_answer:
+                            raise AgentToolExecutionError(
+                                "You returned multiple final answers. Please return only one single final answer!",
+                                self.logger,
+                            )
+                        final_answer = output.output
+                        got_final_answer = True
 
-                    # Manage state variables
-                    if isinstance(final_answer, str) and final_answer in self.state.keys():
-                        final_answer = self.state[final_answer]
+                        # Manage state variables
+                        if isinstance(final_answer, str) and final_answer in self.state.keys():
+                            final_answer = self.state[final_answer]
         yield ActionOutput(
             output=final_answer,
             is_final_answer=got_final_answer,
@@ -1668,7 +1685,10 @@ class CodeAgent(MultiStepAgent):
                     **additional_args,
                 )
                 chat_message_stream_deltas: list[ChatMessageStreamDelta] = []
-                with Live("", console=self.logger.console, vertical_overflow="visible") as live:
+                with (
+                    closing(output_stream),
+                    Live("", console=self.logger.console, vertical_overflow="visible") as live,
+                ):
                     for event in output_stream:
                         chat_message_stream_deltas.append(event)
                         live.update(
