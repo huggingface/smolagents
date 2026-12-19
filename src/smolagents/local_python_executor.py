@@ -1291,9 +1291,11 @@ def evaluate_assert(
             msg = evaluate_ast(assert_node.msg, state, static_tools, custom_tools, authorized_imports)
             raise AssertionError(msg)
         else:
-            # Include the failing condition in the assertion message
+            # Keep exc.args empty like CPython while retaining the condition for outer diagnostics
             test_code = ast.unparse(assert_node.test)
-            raise AssertionError(f"Assertion failed: {test_code}")
+            error = AssertionError()
+            error._assert_condition = test_code
+            raise error
 
 
 def evaluate_with(
@@ -1719,8 +1721,11 @@ def evaluate_python_code(
             state["_print_outputs"].value = truncate_content(
                 str(state["_print_outputs"]), max_length=max_print_outputs_length
             )
+            error_msg = str(e)
+            if isinstance(e, AssertionError) and not e.args and hasattr(e, "_assert_condition"):
+                error_msg = f"Assertion failed: {e._assert_condition}"
             raise InterpreterError(
-                f"Code execution failed at line '{ast.get_source_segment(code, node)}' due to: {type(e).__name__}: {e}"
+                f"Code execution failed at line '{ast.get_source_segment(code, node)}' due to: {type(e).__name__}: {error_msg}"
             )
 
     # Apply timeout if specified

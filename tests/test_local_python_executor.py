@@ -1154,6 +1154,48 @@ assert 1 == 2
             evaluate_python_code(code, BASE_PYTHON_TOOLS, state={})
         assert "1 == 2" in str(e) and "1 == 1" not in str(e)
 
+    def test_assert_exception_args_match_cpython(self):
+        cases = [
+            ("assert False", (), ""),
+            ('assert False, "expected message"', ("expected message",), "expected message"),
+            ("assert False, None", (None,), "None"),
+            ('assert False, ""', ("",), ""),
+            ("raise AssertionError()", (), ""),
+        ]
+        for statement, expected_args, expected_str in cases:
+            state = {}
+            code = f"""
+try:
+    {statement}
+except AssertionError as exc:
+    args = exc.args
+    msg = str(exc)
+"""
+            evaluate_python_code(code, BASE_PYTHON_TOOLS, state=state)
+            assert state["args"] == expected_args
+            assert state["msg"] == expected_str
+
+    def test_assert_without_message_fallback_and_uncaught_diagnostic(self):
+        state = {}
+        fallback_code = """
+quantity = 0
+try:
+    assert quantity > 0
+    result = "ok"
+except AssertionError as exc:
+    result = str(exc) or "Invalid order"
+"""
+        evaluate_python_code(fallback_code, BASE_PYTHON_TOOLS, state=state)
+        assert state["result"] == "Invalid order"
+
+        with pytest.raises(InterpreterError) as exc_info:
+            evaluate_python_code("assert 1 == 2", BASE_PYTHON_TOOLS, state={})
+        assert "AssertionError: Assertion failed: 1 == 2" in str(exc_info.value)
+
+        with pytest.raises(InterpreterError) as exc_info:
+            evaluate_python_code("raise AssertionError()", BASE_PYTHON_TOOLS, state={})
+        assert "Assertion failed:" not in str(exc_info.value)
+
     def test_with_context_manager(self):
         code = """
 class SimpleLock:
