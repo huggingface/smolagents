@@ -29,7 +29,7 @@ class MethodChecker(ast.NodeVisitor):
 
     def visit_arguments(self, node):
         """Collect function arguments"""
-        self.arg_names = {arg.arg for arg in node.args}
+        self.arg_names = {arg.arg for arg in [*node.posonlyargs, *node.args, *node.kwonlyargs]}
         if node.kwarg:
             self.arg_names.add(node.kwarg.arg)
         if node.vararg:
@@ -46,14 +46,19 @@ class MethodChecker(ast.NodeVisitor):
             actual_name = name.asname or name.name
             self.from_imports[actual_name] = (module, name.name)
 
+    def _add_target_names(self, target):
+        """Record every name bound by a (possibly nested) assignment target."""
+        if isinstance(target, ast.Name):
+            self.assigned_names.add(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                self._add_target_names(elt)
+        elif isinstance(target, ast.Starred):
+            self._add_target_names(target.value)
+
     def visit_Assign(self, node):
         for target in node.targets:
-            if isinstance(target, ast.Name):
-                self.assigned_names.add(target.id)
-            elif isinstance(target, (ast.Tuple, ast.List)):
-                for elt in target.elts:
-                    if isinstance(elt, ast.Name):
-                        self.assigned_names.add(elt.id)
+            self._add_target_names(target)
         self.visit(node.value)
 
     def visit_With(self, node):
@@ -78,24 +83,13 @@ class MethodChecker(ast.NodeVisitor):
             self.visit(node.value)
 
     def visit_For(self, node):
-        target = node.target
-        if isinstance(target, ast.Name):
-            self.assigned_names.add(target.id)
-        elif isinstance(target, ast.Tuple):
-            for elt in target.elts:
-                if isinstance(elt, ast.Name):
-                    self.assigned_names.add(elt.id)
+        self._add_target_names(node.target)
         self.generic_visit(node)
 
     def _handle_comprehension_generators(self, generators):
         """Helper method to handle generators in all types of comprehensions"""
         for generator in generators:
-            if isinstance(generator.target, ast.Name):
-                self.assigned_names.add(generator.target.id)
-            elif isinstance(generator.target, ast.Tuple):
-                for elt in generator.target.elts:
-                    if isinstance(elt, ast.Name):
-                        self.assigned_names.add(elt.id)
+            self._add_target_names(generator.target)
 
     def visit_ListComp(self, node):
         """Track variables in list comprehensions"""
