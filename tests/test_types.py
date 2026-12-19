@@ -167,3 +167,20 @@ class AgentImagePilCompatTests(unittest.TestCase):
         self.assertEqual(wrapped.getpixel((0, 0)), (255, 0, 0))
         self.assertEqual(wrapped.resize((14, 22)).size, (14, 22))
         self.assertEqual(wrapped.crop((0, 0, 3, 3)).size, (3, 3))
+
+    @require_torch
+    def test_pil_operations_from_numpy_and_tensor(self):
+        import numpy as np
+        import torch
+
+        wrapped_np = AgentImage(np.zeros((4, 6, 3)))
+        self.assertEqual(wrapped_np.size, (6, 4))
+        self.assertEqual(wrapped_np.mode, "RGB")
+        self.assertEqual(wrapped_np.getpixel((0, 0)), (255, 255, 255))
+        self.assertEqual(wrapped_np.resize((12, 8)).size, (12, 8))
+        self.assertEqual(wrapped_np.to_raw().size, (6, 4))
+
+        wrapped_tensor = AgentImage(torch.zeros((4, 6, 3)))
+        self.assertEqual(wrapped_tensor.size, (6, 4))
+        self.assertEqual(wrapped_tensor.mode, "RGB")
+        self.assertEqual(wrapped_tensor.getpixel((0, 0)), (255, 255, 255))

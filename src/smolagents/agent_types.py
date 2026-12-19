@@ -110,6 +110,8 @@ class AgentImage(AgentType, PIL.Image.Image):
 
         if self._raw is not None:
             self._sync_pil_state(self._raw)
+        elif self._tensor is not None:
+            self.to_raw()
 
     def _sync_pil_state(self, image: PIL.Image.Image) -> None:
         image.load()
@@ -145,7 +147,9 @@ class AgentImage(AgentType, PIL.Image.Image):
             import numpy as np
 
             array = self._tensor.cpu().detach().numpy()
-            return PIL.Image.fromarray((255 - array * 255).astype(np.uint8))
+            self._raw = PIL.Image.fromarray((255 - array * 255).astype(np.uint8))
+            self._sync_pil_state(self._raw)
+            return self._raw
 
     def to_string(self):
         """
