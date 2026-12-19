@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from functools import wraps
 from importlib import import_module
 from importlib.util import find_spec
+from itertools import islice
 from types import BuiltinFunctionType, FunctionType, ModuleType
 from typing import Any
 
@@ -846,9 +847,10 @@ def set_value(
         if len(starred_positions) > 1:
             raise InterpreterError("multiple starred expressions in assignment")
         try:
-            values = list(value)
+            iterator = iter(value)
         except TypeError:
             raise InterpreterError(f"cannot unpack non-iterable {type(value).__name__} object") from None
+        values = list(iterator) if starred_positions else list(islice(iterator, len(elts) + 1))
         if starred_positions:
             star_index = starred_positions[0]
             n_after = len(elts) - star_index - 1
