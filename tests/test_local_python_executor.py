@@ -731,6 +731,8 @@ simple_set = {
             ("first, *rest = 'hello'\n(first, rest)", ("h", ["e", "l", "l", "o"])),
             ("a, *b = (1, 2, 3)\nb", [2, 3]),
             ("x = [1, 2, 3, 4]\na, *b, c = x\nb", [2, 3]),
+            ("first, *rest = iter([1, 2, 3, 4, 5])\n(first, rest)", (1, [2, 3, 4, 5])),
+            ("first, *middle, last = iter(range(6))\n(first, middle, last)", (0, [1, 2, 3, 4], 5)),
         ],
     )
     def test_starred_unpacking_assignment(self, code, expected):
@@ -756,11 +758,87 @@ simple_set = {
             ("a, b = [1, 2, 3]", "too many values to unpack (expected 2)"),
             ("a, *b, c = [1]", "not enough values to unpack (expected at least 2, got 1)"),
             ("a, b = 5", "cannot unpack non-iterable int object"),
+            ("a, *b = 5", "cannot unpack non-iterable int object"),
         ],
     )
     def test_unpacking_assignment_errors(self, code, message):
         with pytest.raises(InterpreterError, match=re.escape(message)):
             evaluate_python_code(code, BASE_PYTHON_TOOLS, state={})
+
+    @pytest.mark.parametrize("target", ["a, b", "a, *b"])
+    def test_unpacking_preserves_type_error_from_element_retrieval(self, target):
+        code = dedent(f"""
+            try:
+                {target} = map(int, ["1", None])
+            except TypeError:
+                result = "missing value"
+            except ValueError:
+                result = "invalid number"
+            result
+        """)
+        result, _ = evaluate_python_code(code, BASE_PYTHON_TOOLS)
+        assert result == "missing value"
+
+    @pytest.mark.parametrize(
+        "target, values, expected_pulls, message",
+        [
+            ("a, b", [1], 2, "not enough values to unpack (expected 2, got 1)"),
+            ("a, b", [1, 2], 3, None),
+            ("a, b", [1, 2, 3, 4], 3, "too many values to unpack (expected 2)"),
+            ("[a, b]", [1, 2, 3, 4], 3, "too many values to unpack (expected 2)"),
+            ("a, b, c", [1, 2, 3, 4], 4, "too many values to unpack (expected 3)"),
+        ],
+    )
+    def test_fixed_length_unpacking_iterator_consumption(self, target, values, expected_pulls, message):
+        class TrackingIterator:
+            def __init__(self, values):
+                self._values = iter(values)
+                self.pulls = 0
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                self.pulls += 1
+                return next(self._values)
+
+        source = TrackingIterator(values)
+        code = f"{target} = source"
+        if message:
+            with pytest.raises(InterpreterError, match=re.escape(message)):
+                evaluate_python_code(code, state={"source": source})
+        else:
+            evaluate_python_code(code, state={"source": source})
+        assert source.pulls == expected_pulls
+
+    def test_fixed_length_unpacking_preserves_unconsumed_iterator_values(self):
+        code = dedent("""
+            items = iter([1, 2, 3, 4, 5])
+            try:
+                a, b = items
+            except ValueError:
+                remaining = list(items)
+            remaining
+        """)
+        result, _ = evaluate_python_code(code, BASE_PYTHON_TOOLS)
+        assert result == [4, 5]
+
+    def test_nested_fixed_length_unpacking_preserves_unconsumed_iterator_values(self):
+        code = dedent("""
+            inner = iter([2, 3, 4, 5])
+            try:
+                a, (b, c) = [1, inner]
+            except ValueError:
+                remaining = list(inner)
+            remaining
+        """)
+        result, _ = evaluate_python_code(code, BASE_PYTHON_TOOLS)
+        assert result == [5]
+
+    def test_fixed_length_unpacking_reports_excess_before_evaluating_further_values(self):
+        code = 'a, b = map(int, ["1", "2", "3", "oops"])'
+        with pytest.raises(InterpreterError, match=re.escape("too many values to unpack (expected 2)")):
+            evaluate_python_code(code, BASE_PYTHON_TOOLS)
 
     def test_unpacking_getitem_only_iterable(self):
         class GetItemOnly:
