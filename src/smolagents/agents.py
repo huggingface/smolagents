@@ -1352,9 +1352,9 @@ class ToolCallingAgent(MultiStepAgent):
                     final_answer = output.output
                     got_final_answer = True
 
-                    # Manage state variables
-                    if isinstance(final_answer, str) and final_answer in self.state.keys():
-                        final_answer = self.state[final_answer]
+                    # Dictionary arguments were already resolved by execute_tool_call.
+                    if isinstance(output.tool_call.arguments, str) and isinstance(final_answer, str):
+                        final_answer = self.state.get(final_answer, final_answer)
         yield ActionOutput(
             output=final_answer,
             is_final_answer=got_final_answer,

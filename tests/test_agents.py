@@ -2056,6 +2056,30 @@ class TestToolCallingAgent:
         answer = agent.run("Fake task.")
         assert answer == "2CUSTOM"
 
+    @pytest.mark.parametrize("arguments", ["winner", {"answer": "winner"}])
+    def test_final_answer_resolves_state_once(self, arguments):
+        model = MagicMock()
+        model.generate.return_value = ChatMessage(
+            role=MessageRole.ASSISTANT,
+            tool_calls=[
+                ChatMessageToolCall(
+                    id="call_0",
+                    type="function",
+                    function=ChatMessageToolCallFunction(name="final_answer", arguments=arguments),
+                )
+            ],
+        )
+        agent = ToolCallingAgent(tools=[], model=model)
+
+        result = agent.run(
+            "Return the winning city name.",
+            additional_args={"winner": "Paris", "Paris": 7},
+            return_full_result=True,
+        )
+
+        assert result.state == "success"
+        assert result.output == "Paris"
+
     def test_custom_final_answer_with_custom_inputs(self, test_tool):
         class CustomFinalAnswerToolWithCustomInputs(FinalAnswerTool):
             inputs = {
