@@ -28,6 +28,10 @@ Both require arguments `model` and list of tools `tools` at initialization.
 
 [[autodoc]] ToolCallingAgent
 
+### Remote executors
+
+[[autodoc]] AmberExecutor
+
 ### stream_to_gradio
 
 [[autodoc]] stream_to_gradio
