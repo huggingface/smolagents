@@ -59,6 +59,7 @@ MAX_OPERATIONS = 10000000
 MAX_WHILE_ITERATIONS = 1000000
 MAX_EXECUTION_TIME_SECONDS = 30
 ALLOWED_DUNDER_METHODS = ["__init__", "__str__", "__repr__"]
+_UNBOUND_LOCAL = object()
 
 
 def custom_print(*args):
@@ -494,6 +495,66 @@ def evaluate_while(
     return None
 
 
+def _extract_target_names(node: ast.AST, out: set[str], include_simple_only: bool = False) -> None:
+    if isinstance(node, ast.Name):
+        out.add(node.id)
+    elif isinstance(node, (ast.Tuple, ast.List)):
+        for elt in node.elts:
+            _extract_target_names(elt, out, include_simple_only=include_simple_only)
+    elif isinstance(node, ast.Starred) and not include_simple_only:
+        _extract_target_names(node.value, out, include_simple_only=include_simple_only)
+
+
+def _collect_local_names(func_def: ast.FunctionDef) -> tuple[set[str], set[str]]:
+    """Return (all_local_names, param_names) for a function AST node per Python binding rules."""
+    param_names: set[str] = {
+        arg.arg
+        for arg in (*func_def.args.posonlyargs, *func_def.args.args, *func_def.args.kwonlyargs)
+    }
+    if func_def.args.vararg:
+        param_names.add(func_def.args.vararg.arg)
+    if func_def.args.kwarg:
+        param_names.add(func_def.args.kwarg.arg)
+
+    bound: set[str] = set(param_names)
+    nonlocal_or_global: set[str] = set()
+    stack: list[ast.AST] = list(func_def.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+            continue
+        if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                _extract_target_names(t, bound)
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            _extract_target_names(node.target, bound)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            _extract_target_names(node.target, bound)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    _extract_target_names(item.optional_vars, bound)
+        elif isinstance(node, ast.ExceptHandler):
+            if node.name:
+                bound.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                bound.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.Delete):
+            for t in node.targets:
+                _extract_target_names(t, bound, include_simple_only=True)
+        elif isinstance(node, ast.NamedExpr):
+            bound.add(node.target.id)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            nonlocal_or_global.update(node.names)
+        stack.extend(ast.iter_child_nodes(node))
+
+    return bound - nonlocal_or_global, param_names
+
+
 def create_function(
     func_def: ast.FunctionDef,
     state: dict[str, Any],
@@ -502,9 +563,13 @@ def create_function(
     authorized_imports: list[str],
 ) -> Callable:
     source_code = ast.unparse(func_def)
+    local_names, param_names = _collect_local_names(func_def)
+    uninitialized_locals = local_names - param_names
 
     def new_func(*args: Any, **kwargs: Any) -> Any:
         func_state = state.copy()
+        for local_name in uninitialized_locals:
+            func_state[local_name] = _UNBOUND_LOCAL
         arg_names = [arg.arg for arg in func_def.args.args]
         default_values = [
             evaluate_ast(d, state, static_tools, custom_tools, authorized_imports) for d in func_def.args.defaults
@@ -679,7 +744,10 @@ def evaluate_augassign(
 ) -> Any:
     def get_current_value(target: ast.AST) -> Any:
         if isinstance(target, ast.Name):
-            return state.get(target.id, 0)
+            val = state.get(target.id, 0)
+            if val is _UNBOUND_LOCAL:
+                raise UnboundLocalError(f"cannot access local variable '{target.id}' where it is not associated with a value")
+            return val
         elif isinstance(target, ast.Subscript):
             obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
             key = evaluate_ast(target.slice, state, static_tools, custom_tools, authorized_imports)
@@ -1009,6 +1077,8 @@ def evaluate_name(
     authorized_imports: list[str],
 ) -> Any:
     if name.id in state:
+        if state[name.id] is _UNBOUND_LOCAL:
+            raise UnboundLocalError(f"cannot access local variable '{name.id}' where it is not associated with a value")
         return state[name.id]
     elif name.id in static_tools:
         return safer_func(static_tools[name.id], static_tools=static_tools, authorized_imports=authorized_imports)
@@ -1461,6 +1531,10 @@ def evaluate_delete(
         if isinstance(target, ast.Name):
             # Handle simple variable deletion (del x)
             if target.id in state:
+                if state[target.id] is _UNBOUND_LOCAL:
+                    raise UnboundLocalError(
+                        f"cannot access local variable '{target.id}' where it is not associated with a value"
+                    )
                 del state[target.id]
             else:
                 raise InterpreterError(f"Cannot delete name '{target.id}': name is not defined")

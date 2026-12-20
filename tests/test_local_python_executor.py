@@ -1971,6 +1971,50 @@ class TestEvaluateDelete:
             _ = state.pop("_operations_count", None)
             assert state == expectation
 
+    def test_delete_unbound_local_with_outer_binding_raises_unbound_local_error(self):
+        code = dedent("""\
+            x = "outer"
+
+            def cleanup(flag):
+                if flag:
+                    x = "local"
+                try:
+                    del x
+                    return "cleaned"
+                except UnboundLocalError:
+                    return "nothing to clean"
+
+            def unconditional_del():
+                del x
+
+            try:
+                unconditional_del()
+                unconditional_status = "deleted"
+            except UnboundLocalError:
+                unconditional_status = "unbound"
+
+            result = (cleanup(True), cleanup(False), x, unconditional_status)
+            """)
+        executor = LocalPythonExecutor([])
+        executor.send_tools({})
+        output = executor(code)
+        assert output.output == ("cleaned", "nothing to clean", "outer", "unbound")
+
+    def test_delete_bound_parameter_and_preserve_outer(self):
+        code = dedent("""\
+            p = 99
+
+            def drop_param(p):
+                del p
+                return "ok"
+
+            result = (drop_param(1), p)
+            """)
+        executor = LocalPythonExecutor([])
+        executor.send_tools({})
+        output = executor(code)
+        assert output.output == ("ok", 99)
+
 
 class TestEvaluateCondition:
     @pytest.mark.parametrize(
