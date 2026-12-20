@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 
 import pytest
 from PIL import Image
@@ -8,6 +9,7 @@ from smolagents.memory import (
     ActionStep,
     AgentMemory,
     ChatMessage,
+    FinalAnswerStep,
     MemoryStep,
     MessageRole,
     PlanningStep,
@@ -271,3 +273,10 @@ def test_memory_step_json_serialization():
     # Raw field should be present but serializable
     assert "raw" in json_str
     assert "MockChatCompletion" in json_str
+
+
+def test_final_answer_step_dict_preserves_counter_output():
+    step = FinalAnswerStep(output=Counter("mississippi"))
+    step_dict = step.dict()
+    assert step_dict == {"output": {"m": 1, "i": 4, "s": 4, "p": 2}}
+    assert json.loads(json.dumps(step_dict)) == step_dict
