@@ -1562,6 +1562,42 @@ class TestMultiStepAgent:
             agent.run("Test task")
         assert "Agent interrupted" in str(e)
 
+    def test_interrupt_in_planning_callback_skips_action_step(self):
+        executed = []
+
+        @tool
+        def side_effect_tool() -> str:
+            """Record execution."""
+            executed.append("ran")
+            return "done"
+
+        fake_model = MagicMock()
+        fake_model.generate.side_effect = [
+            ChatMessage(role=MessageRole.ASSISTANT, content="Plan: call tool", tool_calls=None, raw="Plan: call tool"),
+            ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="```py\nside_effect_tool()\nfinal_answer('done')\n```",
+                tool_calls=None,
+                raw="```py\nside_effect_tool()\nfinal_answer('done')\n```",
+            ),
+        ]
+
+        def cancel_on_plan(memory_step, agent):
+            if isinstance(memory_step, PlanningStep):
+                agent.interrupt()
+
+        agent = CodeAgent(
+            tools=[side_effect_tool],
+            model=fake_model,
+            planning_interval=1,
+            step_callbacks={PlanningStep: [cancel_on_plan]},
+            max_steps=1,
+        )
+        with pytest.raises(AgentError, match="Agent interrupted"):
+            agent.run("Test task")
+        assert executed == []
+        assert fake_model.generate.call_count == 1
+
     @pytest.mark.parametrize(
         "tools, managed_agents, name, expectation",
         [
