@@ -210,6 +210,9 @@ class SystemPromptStep(MemoryStep):
 class FinalAnswerStep(MemoryStep):
     output: Any
 
+    def dict(self):
+        return {"output": make_json_serializable(self.output)}
+
 
 class AgentMemory:
     """Memory for the agent, containing the system prompt and all steps taken by the agent.
