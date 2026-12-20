@@ -1929,6 +1929,33 @@ exec(compile('{unsafe_code}', 'no filename', 'exec'))
         assert not isinstance(result, bool)
         assert str(result) == "a == b"
 
+    def test_fstring_invokes_dunder_format_without_format_spec(self):
+        code = dedent("""\
+            import numpy as np
+
+            class Price:
+                def __str__(self):
+                    return "1250"
+                def __format__(self, spec):
+                    return "$12.50" if spec == "" else f"{spec}:12.50"
+
+            p = Price()
+            x = np.float32(0.1)
+            result = (
+                str(p),
+                f"{p}",
+                f"{p:}",
+                f"{p:USD}",
+                f"{p!s}",
+                f"{x}" == f"{x:}",
+                float(f"{x}") == float(x),
+            )
+            """)
+        executor = LocalPythonExecutor(additional_authorized_imports=["numpy"])
+        executor.send_tools({})
+        output = executor(code)
+        assert output.output == ("1250", "$12.50", "$12.50", "USD:12.50", "1250", True, True)
+
 
 class TestEvaluateBoolop:
     @pytest.mark.parametrize("a", [1, 0])

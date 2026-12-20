@@ -1569,11 +1569,18 @@ def evaluate_ast(
     elif isinstance(expression, ast.FormattedValue):
         # Formatted value (part of f-string) -> evaluate the content and format it
         value = evaluate_ast(expression.value, *common_params)
-        # Early return if no format spec
-        if not expression.format_spec:
-            return value
-        # Apply format specification
-        format_spec = evaluate_ast(expression.format_spec, *common_params)
+        if expression.conversion == 115:  # !s
+            value = str(value)
+        elif expression.conversion == 114:  # !r
+            value = repr(value)
+        elif expression.conversion == 97:  # !a
+            value = ascii(value)
+        # Apply format specification (empty string invokes __format__ when omitted)
+        format_spec = (
+            evaluate_ast(expression.format_spec, *common_params)
+            if expression.format_spec is not None
+            else ""
+        )
         return format(value, format_spec)
     elif isinstance(expression, ast.If):
         # If -> execute the right branch
