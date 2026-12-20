@@ -1,8 +1,7 @@
 # Closes pull requests that do not link an issue a maintainer has validated and assigned to their
 # author, as required by the "Before you open a pull request" section of CONTRIBUTING.md.
-# Only applies to authors without a merged pull request (FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, NONE)
-# and without write access. Runs only when a pull request is opened: a pull request a maintainer
-# reopens is not checked again.
+# Applies to every author without write access, except bots. Runs only when a pull request is opened:
+# a pull request a maintainer reopens is not checked again.
 #
 # Uses `pull_request_target` so that GITHUB_TOKEN can comment on and close pull requests from forks.
 # It never checks out the pull request and never runs its code: it only reads the pull request
@@ -34,8 +33,6 @@ jobs:
             const pr = context.payload.pull_request;
             const author = pr.user.login;
             if (pr.user.type === "Bot") return;
-            if (!["FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE"].includes(pr.author_association)) return;
-            // Private organization members show up as NONE, so also check repository access.
             const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: author });
             if (["admin", "maintain", "write"].includes(access.permission)) return;
 
