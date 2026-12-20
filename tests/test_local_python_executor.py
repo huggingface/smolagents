@@ -1073,6 +1073,71 @@ except ValueError as e:
         )
         assert state["exception_message"] == "An error occurred"
 
+    def test_except_ignores_virtual_subclasses(self):
+        code = """
+from abc import ABC
+
+class RetryableError(Exception, ABC):
+    pass
+
+class ActualSubError(RetryableError):
+    pass
+
+class ParseError(Exception):
+    pass
+
+RetryableError.register(ParseError)
+
+is_virtual = isinstance(ParseError("bad"), RetryableError)
+
+try:
+    raise ParseError("bad")
+except RetryableError:
+    virtual_action = "retry"
+except ParseError:
+    virtual_action = "reject"
+
+try:
+    raise ParseError("bad")
+except (KeyError, RetryableError):
+    tuple_action = "retry"
+except ParseError:
+    tuple_action = "reject"
+
+try:
+    raise ActualSubError("ok")
+except RetryableError:
+    actual_action = "retry"
+"""
+        state = {}
+        evaluate_python_code(code, {"isinstance": isinstance}, state=state, authorized_imports=["abc"])
+        assert state["is_virtual"] is True
+        assert state["virtual_action"] == "reject"
+        assert state["tuple_action"] == "reject"
+        assert state["actual_action"] == "retry"
+
+        class AlwaysInstanceMeta(type):
+            def __instancecheck__(cls, instance):
+                return True
+
+        class WideMatchError(Exception, metaclass=AlwaysInstanceMeta):
+            pass
+
+        events = []
+        evaluate_python_code(
+            """
+try:
+    raise ValueError("boom")
+except WideMatchError:
+    events.append("wide")
+except ValueError:
+    events.append("value")
+""",
+            {},
+            state={"WideMatchError": WideMatchError, "events": events},
+        )
+        assert events == ["value"]
+
     def test_print(self):
         code = "print(min([1, 2, 3]))"
         state = {}

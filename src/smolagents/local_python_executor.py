@@ -1219,6 +1219,15 @@ def evaluate_dictcomp(
     )
 
 
+def _exception_matches(exc: BaseException, exc_type: Any) -> bool:
+    """Match an exception against a handler type using its MRO, ignoring virtual subclasses."""
+    if isinstance(exc_type, tuple):
+        return any(_exception_matches(exc, item) for item in exc_type)
+    if not isinstance(exc_type, type) or BaseException not in exc_type.__mro__:
+        raise TypeError("catching classes that do not inherit from BaseException is not allowed")
+    return exc_type in type(exc).__mro__
+
+
 def evaluate_try(
     try_node: ast.Try,
     state: dict[str, Any],
@@ -1232,7 +1241,7 @@ def evaluate_try(
     except Exception as e:
         matched = False
         for handler in try_node.handlers:
-            if handler.type is None or isinstance(
+            if handler.type is None or _exception_matches(
                 e,
                 evaluate_ast(handler.type, state, static_tools, custom_tools, authorized_imports),
             ):
