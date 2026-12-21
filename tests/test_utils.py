@@ -29,6 +29,7 @@ from smolagents.utils import (
     is_valid_name,
     parse_code_blobs,
     parse_json_blob,
+    truncate_content,
 )
 
 
@@ -552,3 +553,15 @@ def test_agent_gradio_app_template_excludes_class_keyword():
         ast.parse(result)
     except SyntaxError as e:
         pytest.fail(f"Generated app.py contains syntax error: {e}")
+
+
+@pytest.mark.parametrize("max_length", [0, -1, -100])
+def test_truncate_content_non_positive_max_length_returns_empty(max_length):
+    assert truncate_content("some text", max_length=max_length) == ""
+
+
+def test_truncate_content_positive_max_length_unchanged():
+    content = "x" * 50 + "y" * 50
+    assert truncate_content(content, max_length=20) == (
+        content[:10] + "\n..._This content has been truncated to stay below 20 characters_...\n" + content[-10:]
+    )
