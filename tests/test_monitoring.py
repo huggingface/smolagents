@@ -257,3 +257,11 @@ class AgentLoggerLogTaskTester(unittest.TestCase):
         rendered = console.export_text()
         self.assertIn("k", rendered)
         self.assertIn("also", rendered)
+
+    def test_logger_log_task_escapes_brackets_in_title(self):
+        console = Console(record=True, width=120, highlight=False)
+        logger = AgentLogger(console=console)
+
+        logger.log_task(content="inspect", subtitle="sub", title="app/pages/[id]/page.tsx [/bold]")
+        rendered = console.export_text()
+        self.assertIn("New run - app/pages/[id]/page.tsx [/bold]", rendered)

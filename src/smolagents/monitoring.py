@@ -206,10 +206,11 @@ class AgentLogger:
         safe_subtitle = sanitize_for_rich(subtitle)
         content_text = Text("\n") + Text(safe_content, style="bold") + Text("\n")
         subtitle_text = Text(safe_subtitle)
+        title_text = Text(f"New run - {sanitize_for_rich(title)}" if title else "New run", style="bold")
         self.log(
             Panel(
                 content_text,
-                title="[bold]New run" + (f" - {title}" if title else ""),
+                title=title_text,
                 subtitle=subtitle_text,
                 border_style=YELLOW_HEX,
                 subtitle_align="left",
