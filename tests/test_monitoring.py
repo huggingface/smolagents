@@ -248,6 +248,7 @@ class AgentLoggerLogTaskTester(unittest.TestCase):
         self.assertIn("\\x1b", rendered)
         self.assertIn("sub[/bad]title", rendered)
         self.assertIn("bold", rendered)
+        
 
     def test_logger_log_task_accepts_non_string_payloads(self):
         console = Console(record=True, width=120, highlight=False)
@@ -257,3 +258,27 @@ class AgentLoggerLogTaskTester(unittest.TestCase):
         rendered = console.export_text()
         self.assertIn("k", rendered)
         self.assertIn("also", rendered)
+        
+        
+        
+   def test_log_task_with_bracketed_title(self):
+   console = Console(record=True, width=160, highlight=False)
+   logger = AgentLogger(console=console)
+
+   logger.log_task(
+        content="file content",
+        subtitle="lookup",
+        title="Read [/tmp/report.csv]",
+   )
+    rendered = console.export_text()
+    self.assertIn("Read [/tmp/report.csv]", rendered)
+    
+          
+
+
+
+
+        
+        
+        
+  
