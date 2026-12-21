@@ -173,6 +173,45 @@ class TestModel:
         )
         assert agglomerated_stream_delta.token_usage.total_tokens == 1372
 
+    def test_stream_delta_accumulator_matches_agglomerate(self):
+        from smolagents.models import (
+            ChatMessageStreamDelta,
+            ChatMessageToolCallFunction,
+            ChatMessageToolCallStreamDelta,
+            StreamDeltaAccumulator,
+            agglomerate_stream_deltas,
+        )
+        from smolagents.monitoring import TokenUsage
+
+        stream_deltas = [
+            ChatMessageStreamDelta(content="Hi", token_usage=TokenUsage(input_tokens=3, output_tokens=1)),
+            ChatMessageStreamDelta(
+                content=" there",
+                tool_calls=[
+                    ChatMessageToolCallStreamDelta(
+                        index=0,
+                        id="call_1",
+                        type="function",
+                        function=ChatMessageToolCallFunction(arguments='{"a"', name="tool", description=None),
+                    )
+                ],
+            ),
+            ChatMessageStreamDelta(
+                tool_calls=[
+                    ChatMessageToolCallStreamDelta(
+                        index=0,
+                        function=ChatMessageToolCallFunction(arguments=": 1}", name="", description=None),
+                    )
+                ],
+            ),
+        ]
+        accumulator = StreamDeltaAccumulator()
+        for delta in stream_deltas:
+            accumulator.add(delta)
+            # Snapshots taken mid-stream must not disturb later accumulation.
+            accumulator.to_chat_message()
+        assert accumulator.to_chat_message() == agglomerate_stream_deltas(stream_deltas)
+
     @pytest.mark.parametrize(
         "model_id, stop_sequences, should_contain_stop",
         [

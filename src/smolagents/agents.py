@@ -67,7 +67,7 @@ from .models import (
     ChatMessageToolCall,
     MessageRole,
     Model,
-    agglomerate_stream_deltas,
+    StreamDeltaAccumulator,
     parse_json_if_needed,
 )
 from .monitoring import (
@@ -1298,15 +1298,13 @@ class ToolCallingAgent(MultiStepAgent):
                     tools_to_call_from=self.tools_and_managed_agents,
                 )
 
-                chat_message_stream_deltas: list[ChatMessageStreamDelta] = []
+                accumulator = StreamDeltaAccumulator()
                 with Live("", console=self.logger.console, vertical_overflow="visible") as live:
                     for event in output_stream:
-                        chat_message_stream_deltas.append(event)
-                        live.update(
-                            Markdown(agglomerate_stream_deltas(chat_message_stream_deltas).render_as_markdown())
-                        )
+                        accumulator.add(event)
+                        live.update(Markdown(accumulator.to_chat_message().render_as_markdown()))
                         yield event
-                chat_message = agglomerate_stream_deltas(chat_message_stream_deltas)
+                chat_message = accumulator.to_chat_message()
             else:
                 chat_message: ChatMessage = self.model.generate(
                     input_messages,
@@ -1667,15 +1665,13 @@ class CodeAgent(MultiStepAgent):
                     stop_sequences=stop_sequences,
                     **additional_args,
                 )
-                chat_message_stream_deltas: list[ChatMessageStreamDelta] = []
+                accumulator = StreamDeltaAccumulator()
                 with Live("", console=self.logger.console, vertical_overflow="visible") as live:
                     for event in output_stream:
-                        chat_message_stream_deltas.append(event)
-                        live.update(
-                            Markdown(agglomerate_stream_deltas(chat_message_stream_deltas).render_as_markdown())
-                        )
+                        accumulator.add(event)
+                        live.update(Markdown(accumulator.to_chat_message().render_as_markdown()))
                         yield event
-                chat_message = agglomerate_stream_deltas(chat_message_stream_deltas)
+                chat_message = accumulator.to_chat_message()
                 memory_step.model_output_message = chat_message
                 output_text = chat_message.content
             else:
