@@ -1158,7 +1158,28 @@ class TransformersModel(Model):
 
         # Use a fresh streamer per call so an aborted or failed stream cannot leak tokens or stop signals
         model_tokenizer = self.processor.tokenizer if hasattr(self, "processor") else self.tokenizer
-        streamer = TextIteratorStreamer(model_tokenizer, skip_prompt=True, skip_special_tokens=True)  # type: ignore
+
+        class _TokenCountingStreamer(TextIteratorStreamer):
+            """Count generated token IDs as they enter the streamer.
+
+            ``TextIteratorStreamer`` yields decoded text fragments, not token IDs. The
+            number of fragments does not match the number of generated tokens: a token
+            may produce an empty fragment while buffering, and ``end()`` emits one final
+            flush fragment without generating a token. Counting fragments therefore
+            over-reports output tokens. Here we count the token IDs handed to ``put``
+            (skipping the prompt), which is the same signal the non-streaming path uses.
+            """
+
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.generated_token_count = 0
+
+            def put(self, value):
+                if not (self.skip_prompt and self.next_tokens_are_prompt):
+                    self.generated_token_count += value.numel() if hasattr(value, "numel") else 1
+                super().put(value)
+
+        streamer = _TokenCountingStreamer(model_tokenizer, skip_prompt=True, skip_special_tokens=True)  # type: ignore
         self.streamer = streamer
 
         cancel_event = Event()
@@ -1190,17 +1211,21 @@ class TransformersModel(Model):
 
         # Process streaming output
         is_first_token = True
-        count_generated_tokens = 0
+        counted_tokens = 0
         try:
             for new_text in streamer:
-                count_generated_tokens += 1
+                # Attribute only the tokens generated since the previous fragment.
+                # A token may be buffered (empty fragment) and the final flush emits a
+                # fragment with no new token, so a fragment is not a reliable token unit.
+                new_tokens = streamer.generated_token_count - counted_tokens
+                counted_tokens = streamer.generated_token_count
                 # Only include input tokens in the first yielded token
                 input_tokens = count_prompt_tokens if is_first_token else 0
                 is_first_token = False
                 yield ChatMessageStreamDelta(
                     content=new_text,
                     tool_calls=None,
-                    token_usage=TokenUsage(input_tokens=input_tokens, output_tokens=1),
+                    token_usage=TokenUsage(input_tokens=input_tokens, output_tokens=new_tokens),
                 )
                 count_prompt_tokens = 0
         finally:
@@ -1211,7 +1236,7 @@ class TransformersModel(Model):
             raise generation_error
 
         # Update final output token count
-        self._last_output_token_count = count_generated_tokens
+        self._last_output_token_count = streamer.generated_token_count
 
 
 def _validate_response_choices(response: Any) -> None:

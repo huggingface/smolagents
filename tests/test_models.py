@@ -1518,6 +1518,55 @@ class TestTransformersModel:
         assert observed["criteria_len"] == 2
         assert observed["cancelled"] is True
 
+    @staticmethod
+    def _make_token_counting_model(token_ids):
+        """Build a TransformersModel whose generate() feeds real token ids to the streamer."""
+        from types import SimpleNamespace
+
+        import torch
+
+        class _Tokenizer:
+            def decode(self, ids, **kwargs):
+                return "".join({1: "prompt ", 2: "word "}.get(int(i), "") for i in ids)
+
+            def apply_chat_template(self, *args, **kwargs):
+                return torch.tensor([[1]])  # a single prompt token
+
+        tokenizer = _Tokenizer()
+
+        def generate_fn(inputs, streamer, **kwargs):
+            streamer.put(inputs)  # prompt: skipped because skip_prompt=True
+            for token_id in token_ids:
+                streamer.put(torch.tensor([token_id]))
+            streamer.end()  # final flush emits a fragment but no new token
+            return inputs
+
+        model = TransformersModel.__new__(TransformersModel)
+        model.flatten_messages_as_text = True
+        model.tool_name_key = "name"
+        model.tool_arguments_key = "arguments"
+        model.kwargs = {}
+        model.model_id = "test-model"
+        model._is_vlm = False
+        model.apply_chat_template_kwargs = {}
+        model.tokenizer = tokenizer
+        model.model = SimpleNamespace(device="cpu", generate=generate_fn)
+        return model
+
+    def test_generate_stream_output_tokens_count_tokens_not_fragments(self):
+        model = self._make_token_counting_model([2])
+        deltas = list(model.generate_stream([{"role": "user", "content": "hi"}]))
+        assert sum(delta.token_usage.output_tokens for delta in deltas) == 1
+        assert agglomerate_stream_deltas(deltas).token_usage.output_tokens == 1
+        assert model._last_output_token_count == 1
+
+    def test_generate_stream_output_tokens_multiple_tokens_with_empty_fragments(self):
+        model = self._make_token_counting_model([2, 2, 2])
+        deltas = list(model.generate_stream([{"role": "user", "content": "hi"}]))
+        assert sum(delta.token_usage.output_tokens for delta in deltas) == 3
+        assert agglomerate_stream_deltas(deltas).token_usage.output_tokens == 3
+        assert model._last_output_token_count == 3
+
 
 def test_get_clean_message_list_basic():
     messages = [
