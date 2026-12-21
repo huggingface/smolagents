@@ -112,6 +112,55 @@ class TestModel:
         restored = HardCodedFlattenModel.from_dict(model.to_dict())
         assert restored.flatten_messages_as_text is True
 
+    def test_transformers_generate_stream_ignores_empty_flush(self):
+        import queue
+
+        class FakeStreamer:
+            stop_signal = None
+
+            def __init__(self, *args, **kwargs):
+                self.text_queue = queue.Queue()
+
+            def __iter__(self):
+                while True:
+                    item = self.text_queue.get()
+                    if item is None:
+                        break
+                    yield item
+
+        class FakeStoppingCriteria:
+            pass
+
+        class FakeStoppingCriteriaList(list):
+            pass
+
+        fake_transformers = SimpleNamespace(
+            StoppingCriteria=FakeStoppingCriteria,
+            StoppingCriteriaList=FakeStoppingCriteriaList,
+            TextIteratorStreamer=FakeStreamer,
+        )
+
+        model = TransformersModel.__new__(TransformersModel)
+        model.tokenizer = MagicMock()
+        model.model = MagicMock()
+
+        def fake_generate(streamer, **kwargs):
+            streamer.text_queue.put("hello")
+            streamer.text_queue.put("")
+
+        model.model.generate.side_effect = fake_generate
+        fake_inputs = SimpleNamespace(shape=(1, 5))
+        with (
+            patch.dict(sys.modules, {"transformers": fake_transformers}),
+            patch.object(model, "_prepare_completion_args", return_value={"inputs": fake_inputs}),
+        ):
+            deltas = list(model.generate_stream([{"role": "user", "content": "hi"}]))
+
+        assert [d.content for d in deltas] == ["hello"]
+        assert model._last_output_token_count == 1
+        assert deltas[0].token_usage.input_tokens == 5
+        assert deltas[0].token_usage.output_tokens == 1
+
     def test_agglomerate_stream_deltas(self):
         from smolagents.models import (
             ChatMessageStreamDelta,

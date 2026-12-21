@@ -1193,6 +1193,8 @@ class TransformersModel(Model):
         count_generated_tokens = 0
         try:
             for new_text in streamer:
+                if not new_text:
+                    continue
                 count_generated_tokens += 1
                 # Only include input tokens in the first yielded token
                 input_tokens = count_prompt_tokens if is_first_token else 0
