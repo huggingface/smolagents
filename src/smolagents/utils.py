@@ -255,6 +255,8 @@ MAX_LENGTH_TRUNCATE_CONTENT = 20000
 
 
 def truncate_content(content: str, max_length: int = MAX_LENGTH_TRUNCATE_CONTENT) -> str:
+    if max_length <= 0:
+        return ""
     if len(content) <= max_length:
         return content
     else:
