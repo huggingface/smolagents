@@ -209,7 +209,7 @@ class AgentLogger:
         self.log(
             Panel(
                 content_text,
-                title="[bold]New run" + (f" - {title}" if title else ""),
+                title=Text("New run" + (f" - {title}" if title else ""), style="bold"),
                 subtitle=subtitle_text,
                 border_style=YELLOW_HEX,
                 subtitle_align="left",
