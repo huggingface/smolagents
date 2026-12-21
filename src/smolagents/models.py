@@ -352,12 +352,12 @@ def get_clean_message_list(
     def _message_content_as_text(content: str | list[dict[str, Any]] | None) -> str:
         if isinstance(content, list):
             return content[0]["text"]
-        return content or ""
+        return str(content) if content is not None else ""
 
     def _message_content_as_blocks(content: str | list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         if isinstance(content, list):
             return content
-        return [{"type": "text", "text": content or ""}]
+        return [{"type": "text", "text": str(content) if content is not None else ""}]
 
     for message in message_list:
         if isinstance(message, dict):
