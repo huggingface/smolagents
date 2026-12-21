@@ -2323,6 +2323,22 @@ class TestTimeout:
         with pytest.raises(ExecutionTimeoutError, match="Code execution exceeded the maximum execution time"):
             long_task()
 
+    def test_timeout_decorator_returns_control_at_the_deadline(self):
+        """Regression test: the caller must regain control when the timeout
+        fires, not when the timed-out function eventually finishes."""
+        import time
+
+        @timeout(1)
+        def slow_function():
+            time.sleep(10)
+            return "done"
+
+        start = time.monotonic()
+        with pytest.raises(ExecutionTimeoutError):
+            slow_function()
+        elapsed = time.monotonic() - start
+        assert elapsed < 5, f"timeout returned control after {elapsed:.1f}s instead of ~1s"
+
     def test_evaluate_python_code_with_timeout_completes(self):
         """Test that evaluate_python_code completes within timeout for quick code."""
         code = "result = 2 + 2"
