@@ -112,6 +112,39 @@ class TestModel:
         restored = HardCodedFlattenModel.from_dict(model.to_dict())
         assert restored.flatten_messages_as_text is True
 
+    def test_get_clean_message_list_preserves_falsy_str_subclasses(self):
+        class FalsyStr(str):
+            def __bool__(self):
+                return False
+
+        messages = [
+            {"role": "user", "content": [{"type": "text", "text": "Result"}]},
+            {"role": "user", "content": FalsyStr("false")},
+        ]
+        cleaned = get_clean_message_list(messages)
+        assert cleaned[0]["content"][0]["text"] == "Result\nfalse"
+
+        flattened = get_clean_message_list(messages, flatten_messages_as_text=True)
+        assert flattened[0]["content"] == "Result\nfalse"
+
+        # None still becomes empty string
+        with_none = get_clean_message_list(
+            [
+                {"role": "user", "content": [{"type": "text", "text": "Result"}]},
+                {"role": "user", "content": None},
+            ]
+        )
+        assert with_none[0]["content"][0]["text"] == "Result\n"
+
+    def test_remove_content_after_stop_sequences_is_order_independent(self):
+        text = '{"a": 1}\n```end\nmore'
+        a = remove_content_after_stop_sequences(text, ["\n```", "```"])
+        b = remove_content_after_stop_sequences(text, ["```", "\n```"])
+        assert a == '{"a": 1}'
+        assert b == '{"a": 1}'
+        assert remove_content_after_stop_sequences("abc", ["", "b"]) == "a"
+        assert remove_content_after_stop_sequences(None, ["a"]) is None
+
     def test_agglomerate_stream_deltas(self):
         from smolagents.models import (
             ChatMessageStreamDelta,
