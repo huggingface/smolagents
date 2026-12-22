@@ -693,15 +693,25 @@ class DockerExecutor(RemotePythonExecutor):
 
     def cleanup(self):
         """Clean up the Docker container and resources."""
+        if not hasattr(self, "container"):
+            return
         try:
-            if hasattr(self, "container"):
-                self.logger.log(f"Stopping and removing container {self.container.short_id}...", level=LogLevel.INFO)
-                self.container.stop()
-                self.container.remove()
+            self.logger.log(f"Stopping and removing container {self.container.short_id}...", level=LogLevel.INFO)
+        except Exception:
+            pass
+        try:
+            self.container.stop()
+            self.container.remove()
+            del self.container
+            try:
                 self.logger.log("Container cleanup completed", level=LogLevel.INFO)
-                del self.container
+            except Exception:
+                pass
         except Exception as e:
-            self.logger.log_error(f"Error during cleanup: {e}")
+            try:
+                self.logger.log_error(f"Error during cleanup: {e}")
+            except Exception:
+                pass
 
     def delete(self):
         """Ensure cleanup on deletion."""
