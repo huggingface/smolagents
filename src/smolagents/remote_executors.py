@@ -20,6 +20,7 @@ import json
 import pickle
 import re
 import secrets
+import shlex
 import time
 import uuid
 from contextlib import closing
@@ -136,7 +137,9 @@ locals().update(vars_dict)
 
     def install_packages(self, additional_imports: list[str]):
         if additional_imports:
-            code_output = self.run_code_raise_errors(f"!pip install {' '.join(additional_imports)}")
+            code_output = self.run_code_raise_errors(
+                f"!pip install {' '.join(shlex.quote(pkg) for pkg in additional_imports)}"
+            )
             self.logger.log(code_output.logs)
         return additional_imports
 
@@ -995,7 +998,10 @@ class BlaxelExecutor(RemotePythonExecutor):
 
             # Install packages using pip via run_code
             self.logger.log(f"Installing packages: {', '.join(additional_imports)}", level=LogLevel.INFO)
-            pip_install_code = f"pip install --root-user-action=ignore {' '.join(additional_imports)}"
+            pip_install_code = (
+                f"pip install --root-user-action=ignore "
+                f"{' '.join(shlex.quote(pkg) for pkg in additional_imports)}"
+            )
 
             identifier = "install-packages"
             body = {
