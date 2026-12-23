@@ -494,6 +494,22 @@ def evaluate_while(
     return None
 
 
+class _FunctionState(dict):
+    """Function-scoped state dictionary that tracks locally bound names separately from outer scope bindings."""
+
+    def __init__(self, initial: dict[str, Any]):
+        super().__init__(initial)
+        self._local_names: set[str] = set()
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        super().__setitem__(key, value)
+        self._local_names.add(key)
+
+    def __delitem__(self, key: str) -> None:
+        super().__delitem__(key)
+        self._local_names.discard(key)
+
+
 def create_function(
     func_def: ast.FunctionDef,
     state: dict[str, Any],
@@ -504,7 +520,7 @@ def create_function(
     source_code = ast.unparse(func_def)
 
     def new_func(*args: Any, **kwargs: Any) -> Any:
-        func_state = state.copy()
+        func_state = _FunctionState(state)
         arg_names = [arg.arg for arg in func_def.args.args]
         default_values = [
             evaluate_ast(d, state, static_tools, custom_tools, authorized_imports) for d in func_def.args.defaults
@@ -532,7 +548,7 @@ def create_function(
 
         # Set default values for arguments that were not provided
         for name, value in defaults.items():
-            if name not in func_state:
+            if name not in func_state._local_names:
                 func_state[name] = value
 
         # Update function state with self and __class__
@@ -1460,7 +1476,13 @@ def evaluate_delete(
     for target in delete_node.targets:
         if isinstance(target, ast.Name):
             # Handle simple variable deletion (del x)
-            if target.id in state:
+            if isinstance(state, _FunctionState):
+                if target.id not in state._local_names:
+                    raise UnboundLocalError(
+                        f"cannot access local variable '{target.id}' where it is not associated with a value"
+                    )
+                del state[target.id]
+            elif target.id in state:
                 del state[target.id]
             else:
                 raise InterpreterError(f"Cannot delete name '{target.id}': name is not defined")

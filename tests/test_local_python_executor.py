@@ -1971,6 +1971,74 @@ class TestEvaluateDelete:
             _ = state.pop("_operations_count", None)
             assert state == expectation
 
+    @pytest.mark.parametrize(
+        "code",
+        [
+            dedent("""\
+                x = 1
+                def f():
+                    del x
+                    return 7
+                result = f()
+            """),
+            dedent("""\
+                def f():
+                    del x
+                    return 7
+                result = f()
+            """),
+            dedent("""\
+                def outer():
+                    x = 1
+                    def inner():
+                        del x
+                        return 7
+                    return [inner(), x]
+                result = outer()
+            """),
+            dedent("""\
+                x = 1
+                def f():
+                    x = 2
+                    del x
+                    del x
+                result = f()
+            """),
+        ],
+    )
+    def test_delete_unbound_local_raises(self, code):
+        state = {}
+        with pytest.raises(InterpreterError) as exception_info:
+            evaluate_python_code(code, {}, state=state)
+        assert "UnboundLocalError" in str(exception_info.value)
+
+    def test_delete_local_scoping_and_handler(self):
+        code = dedent("""\
+            x = 1
+            def cleanup(created):
+                if created:
+                    x = 2
+                try:
+                    del x
+                except UnboundLocalError:
+                    return "nothing to clean"
+                return "cleaned"
+
+            def delete_param(x):
+                del x
+                return 7
+
+            def delete_default_param(x=2):
+                val = x
+                del x
+                return val
+
+            result = [cleanup(True), cleanup(False), delete_param(2), delete_default_param(), x]
+        """)
+        state = {}
+        evaluate_python_code(code, {}, state=state)
+        assert state["result"] == ["cleaned", "nothing to clean", 7, 2, 1]
+
 
 class TestEvaluateCondition:
     @pytest.mark.parametrize(
