@@ -1384,6 +1384,14 @@ class ToolCallingAgent(MultiStepAgent):
             yield tool_call
             parallel_calls.append(tool_call)
 
+        memory_step.tool_calls = parallel_calls
+
+        if len(parallel_calls) > 1 and any(call.name == "final_answer" for call in parallel_calls):
+            raise AgentExecutionError(
+                "If you want to return an answer, please do not perform any other tool calls than the final answer tool call!",
+                self.logger,
+            )
+
         # Helper function to process a single tool call
         def process_single_tool_call(tool_call: ToolCall) -> ToolOutput:
             tool_name = tool_call.name
@@ -1419,32 +1427,47 @@ class ToolCallingAgent(MultiStepAgent):
             )
 
         # Process tool calls in parallel
-        outputs = {}
-        if len(parallel_calls) == 1:
-            # If there's only one call, process it directly
-            tool_call = parallel_calls[0]
-            tool_output = process_single_tool_call(tool_call)
-            outputs[0] = tool_output
-            yield tool_output
-        else:
-            # If multiple tool calls, process them in parallel
-            with ThreadPoolExecutor(self.max_tool_threads) as executor:
-                futures = {}
-                for index, tool_call in enumerate(parallel_calls):
-                    ctx = copy_context()
-                    futures[executor.submit(ctx.run, process_single_tool_call, tool_call)] = index
-                for future in as_completed(futures):
-                    tool_output = future.result()
-                    outputs[futures[future]] = tool_output
-                    yield tool_output
+        outputs: dict[int, ToolOutput] = {}
+        futures: dict[Any, int] = {}
+        completed_without_error = False
+        try:
+            if len(parallel_calls) == 1:
+                # If there's only one call, process it directly
+                tool_call = parallel_calls[0]
+                tool_output = process_single_tool_call(tool_call)
+                outputs[0] = tool_output
+                yield tool_output
+            elif len(parallel_calls) > 1:
+                # If multiple tool calls, process them in parallel
+                with ThreadPoolExecutor(self.max_tool_threads) as executor:
+                    for index, tool_call in enumerate(parallel_calls):
+                        ctx = copy_context()
+                        futures[executor.submit(ctx.run, process_single_tool_call, tool_call)] = index
+                    try:
+                        for future in as_completed(futures):
+                            tool_output = future.result()
+                            outputs[futures[future]] = tool_output
+                            yield tool_output
+                    except BaseException:
+                        for future in futures:
+                            future.cancel()
+                        raise
+            completed_without_error = True
+        finally:
+            # After ThreadPoolExecutor.__exit__ waits for any already-running calls
+            # to finish, collect any completed outputs that were not yet yielded so
+            # executed side effects are never lost from memory (#3566).
+            for future, index in futures.items():
+                if index not in outputs and future.done() and not future.cancelled() and future.exception() is None:
+                    outputs[index] = future.result()
 
-        memory_step.tool_calls = parallel_calls
-        memory_step.observations = memory_step.observations or ""
-        for tool_output in [outputs[k] for k in sorted(outputs.keys())]:
-            memory_step.observations += tool_output.observation + "\n"
-        memory_step.observations = (
-            memory_step.observations.rstrip("\n") if memory_step.observations else memory_step.observations
-        )
+            if outputs or completed_without_error:
+                memory_step.observations = memory_step.observations or ""
+                for tool_output in [outputs[k] for k in sorted(outputs.keys())]:
+                    memory_step.observations += tool_output.observation + "\n"
+                memory_step.observations = (
+                    memory_step.observations.rstrip("\n") if memory_step.observations else memory_step.observations
+                )
 
     def _substitute_state_variables(self, arguments: dict[str, str] | str) -> dict[str, Any] | str:
         """Replace string values in arguments with their corresponding state values if they exist."""

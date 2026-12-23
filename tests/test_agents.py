@@ -2202,6 +2202,228 @@ class TestToolCallingAgent:
                     for tool_call in test_case["tool_calls"]
                 ]
 
+    @pytest.mark.parametrize("fail_first", [False, True])
+    def test_process_tool_calls_preserves_succeeded_parallel_tool_when_sibling_raises(self, fail_first):
+        sibling_started = Event()
+        allow_second = Event()
+
+        @tool
+        def side_effect_tool(action: str) -> str:
+            """Execute a side effect.
+
+            Args:
+                action: Action to perform.
+            """
+            if fail_first:
+                sibling_started.set()
+                assert allow_second.wait(timeout=5)
+                Event().wait(0.05)
+            return f"done:{action}"
+
+        @tool
+        def failing_tool(reason: str) -> str:
+            """Raise an error.
+
+            Args:
+                reason: Failure reason.
+            """
+            if fail_first:
+                assert sibling_started.wait(timeout=5)
+                allow_second.set()
+            else:
+                assert allow_second.wait(timeout=5)
+            raise RuntimeError(reason)
+
+        agent = ToolCallingAgent(tools=[side_effect_tool, failing_tool], model=MagicMock(), max_tool_threads=2)
+        chat_message = ChatMessage(
+            role=MessageRole.ASSISTANT,
+            content="",
+            tool_calls=[
+                ChatMessageToolCall(
+                    id="call_ok",
+                    type="function",
+                    function=ChatMessageToolCallFunction(name="side_effect_tool", arguments={"action": "charge"}),
+                ),
+                ChatMessageToolCall(
+                    id="call_err",
+                    type="function",
+                    function=ChatMessageToolCallFunction(name="failing_tool", arguments={"reason": "boom"}),
+                ),
+            ],
+        )
+        memory_step = ActionStep(step_number=1, timing=Timing(start_time=0))
+
+        try:
+            with pytest.raises(AgentToolExecutionError, match="boom"):
+                for event in agent.process_tool_calls(chat_message, memory_step):
+                    if not fail_first and isinstance(event, ToolOutput) and event.id == "call_ok":
+                        allow_second.set()
+        finally:
+            sibling_started.set()
+            allow_second.set()
+
+        assert memory_step.tool_calls is not None
+        assert [tc.id for tc in memory_step.tool_calls] == ["call_ok", "call_err"]
+        assert memory_step.observations == "done:charge"
+
+    def test_process_tool_calls_rejects_final_answer_with_other_tools_before_execution(self):
+        executed = []
+
+        @tool
+        def side_effect_tool(action: str) -> str:
+            """Record execution.
+
+            Args:
+                action: Action name.
+            """
+            executed.append(action)
+            return f"ran:{action}"
+
+        agent = ToolCallingAgent(tools=[side_effect_tool], model=MagicMock(), max_tool_threads=2)
+        chat_message = ChatMessage(
+            role=MessageRole.ASSISTANT,
+            content="",
+            tool_calls=[
+                ChatMessageToolCall(
+                    id="call_1",
+                    type="function",
+                    function=ChatMessageToolCallFunction(name="side_effect_tool", arguments={"action": "send_email"}),
+                ),
+                ChatMessageToolCall(
+                    id="call_2",
+                    type="function",
+                    function=ChatMessageToolCallFunction(name="final_answer", arguments={"answer": "all done"}),
+                ),
+            ],
+        )
+        memory_step = ActionStep(step_number=1, timing=Timing(start_time=0))
+
+        with pytest.raises(
+            AgentExecutionError,
+            match="do not perform any other tool calls than the final answer tool call!",
+        ):
+            list(agent.process_tool_calls(chat_message, memory_step))
+
+        assert executed == []
+        assert memory_step.tool_calls is not None
+        assert [tc.id for tc in memory_step.tool_calls] == ["call_1", "call_2"]
+        assert memory_step.observations is None
+
+    def test_process_tool_calls_preserves_observations_on_early_generator_close(self):
+        @tool
+        def echo_tool(value: str) -> str:
+            """Echo a value.
+
+            Args:
+                value: Value to echo.
+            """
+            return f"echo:{value}"
+
+        agent = ToolCallingAgent(tools=[echo_tool], model=MagicMock(), max_tool_threads=2)
+        chat_message = ChatMessage(
+            role=MessageRole.ASSISTANT,
+            content="",
+            tool_calls=[
+                ChatMessageToolCall(
+                    id="call_1",
+                    type="function",
+                    function=ChatMessageToolCallFunction(name="echo_tool", arguments={"value": "first"}),
+                ),
+                ChatMessageToolCall(
+                    id="call_2",
+                    type="function",
+                    function=ChatMessageToolCallFunction(name="echo_tool", arguments={"value": "second"}),
+                ),
+            ],
+        )
+        memory_step = ActionStep(step_number=1, timing=Timing(start_time=0))
+
+        gen = agent.process_tool_calls(chat_message, memory_step)
+        for event in gen:
+            if isinstance(event, ToolOutput):
+                break
+        gen.close()
+
+        assert memory_step.tool_calls is not None
+        assert [tc.id for tc in memory_step.tool_calls] == ["call_1", "call_2"]
+        assert memory_step.observations is not None
+        assert "echo:" in memory_step.observations
+
+    def test_toolcalling_agent_step_retains_parallel_tool_observation_after_sibling_error(self):
+        executed = []
+        seen_messages_on_step_2 = []
+
+        @tool
+        def charge_card(amount: int) -> str:
+            """Charge a card.
+
+            Args:
+                amount: Amount in cents.
+            """
+            executed.append(amount)
+            return f"charged:{amount}"
+
+        @tool
+        def send_receipt(email: str) -> str:
+            """Send a receipt (fails).
+
+            Args:
+                email: Recipient email.
+            """
+            raise RuntimeError(f"smtp down for {email}")
+
+        class TwoStepModel(Model):
+            def __init__(self):
+                super().__init__()
+                self.calls = 0
+
+            def generate(self, messages, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    return ChatMessage(
+                        role=MessageRole.ASSISTANT,
+                        content="",
+                        tool_calls=[
+                            ChatMessageToolCall(
+                                id="call_charge",
+                                type="function",
+                                function=ChatMessageToolCallFunction(name="charge_card", arguments={"amount": 500}),
+                            ),
+                            ChatMessageToolCall(
+                                id="call_receipt",
+                                type="function",
+                                function=ChatMessageToolCallFunction(
+                                    name="send_receipt", arguments={"email": "a@example.com"}
+                                ),
+                            ),
+                        ],
+                    )
+                seen_messages_on_step_2.extend(messages)
+                return ChatMessage(
+                    role=MessageRole.ASSISTANT,
+                    content="",
+                    tool_calls=[
+                        ChatMessageToolCall(
+                            id="call_final",
+                            type="function",
+                            function=ChatMessageToolCallFunction(name="final_answer", arguments={"answer": "handled"}),
+                        )
+                    ],
+                )
+
+        agent = ToolCallingAgent(tools=[charge_card, send_receipt], model=TwoStepModel(), max_steps=3)
+        result = agent.run("Charge and email receipt")
+
+        assert result == "handled"
+        assert executed == [500]
+        step_1 = agent.memory.steps[1]
+        assert step_1.tool_calls is not None
+        assert [tc.id for tc in step_1.tool_calls] == ["call_charge", "call_receipt"]
+        assert step_1.observations == "charged:500"
+        assert step_1.error is not None
+        joined_step_2_text = "\n".join(str(m.content) for m in seen_messages_on_step_2)
+        assert "charged:500" in joined_step_2_text
+
 
 class TestCodeAgent:
     def test_code_agent_instructions(self):
