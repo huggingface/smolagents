@@ -999,8 +999,7 @@ class BlaxelExecutor(RemotePythonExecutor):
             # Install packages using pip via run_code
             self.logger.log(f"Installing packages: {', '.join(additional_imports)}", level=LogLevel.INFO)
             pip_install_code = (
-                f"pip install --root-user-action=ignore "
-                f"{' '.join(shlex.quote(pkg) for pkg in additional_imports)}"
+                f"pip install --root-user-action=ignore {' '.join(shlex.quote(pkg) for pkg in additional_imports)}"
             )
 
             identifier = "install-packages"
