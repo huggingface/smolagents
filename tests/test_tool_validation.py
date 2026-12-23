@@ -222,6 +222,47 @@ def test_lambda_body_keeps_enclosing_scope():
     assert lambda_body_tool.to_dict()
 
 
+def test_nested_def_keyword_only_param_is_in_scope():
+    source_code = dedent(
+        """
+        def forward(self, x):
+            def inner(*, flag):
+                return flag
+            return inner(flag=x)
+        """
+    )
+    method_checker = MethodChecker(set())
+    method_checker.visit(ast.parse(source_code))
+    assert method_checker.errors == []
+
+
+def test_lambda_keyword_only_param_is_in_scope():
+    source_code = dedent(
+        """
+        def forward(self, x):
+            f = lambda *, flag: flag
+            return f(flag=x)
+        """
+    )
+    method_checker = MethodChecker(set())
+    method_checker.visit(ast.parse(source_code))
+    assert method_checker.errors == []
+
+
+def test_nested_def_positional_only_param_is_in_scope():
+    source_code = dedent(
+        """
+        def forward(self, x):
+            def inner(flag, /, y):
+                return flag + y
+            return inner(x, x)
+        """
+    )
+    method_checker = MethodChecker(set())
+    method_checker.visit(ast.parse(source_code))
+    assert method_checker.errors == []
+
+
 def test_inner_scope_args_do_not_leak():
     source_code = dedent(
         """

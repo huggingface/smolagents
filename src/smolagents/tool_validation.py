@@ -30,6 +30,8 @@ class MethodChecker(ast.NodeVisitor):
     def visit_arguments(self, node):
         """Collect function arguments"""
         self.arg_names = {arg.arg for arg in node.args}
+        self.arg_names.update(arg.arg for arg in getattr(node, "posonlyargs", ()))
+        self.arg_names.update(arg.arg for arg in getattr(node, "kwonlyargs", ()))
         if node.kwarg:
             self.arg_names.add(node.kwarg.arg)
         if node.vararg:
