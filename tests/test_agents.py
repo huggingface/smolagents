@@ -2027,6 +2027,114 @@ class TestToolCallingAgent:
         assert "Error while parsing" in capture.get()
         assert len(agent.memory.steps) == 4
 
+    def test_toolcalling_agent_invalid_tool_call_arguments(self):
+        from smolagents import tool
+        from smolagents.models import ChatMessageToolCall, ChatMessageToolCallFunction
+        from smolagents.utils import AgentParsingError
+
+        called = []
+
+        @tool
+        def archive_item(status: str) -> str:
+            """Archive an item.
+
+            Args:
+                status: Target status.
+            """
+            called.append(status)
+            return status
+
+        class FakeToolCallModel(Model):
+            def __init__(self):
+                super().__init__()
+                self.step = 0
+
+            def generate(self, messages, stop_sequences=None, tools_to_call_from=None, **kwargs):
+                self.step += 1
+                if self.step == 1:
+                    return ChatMessage(
+                        role=MessageRole.ASSISTANT,
+                        content=None,
+                        tool_calls=[
+                            ChatMessageToolCall(
+                                id="call_1",
+                                type="function",
+                                function=ChatMessageToolCallFunction(
+                                    name="archive_item",
+                                    arguments='{"status": "archived"',
+                                ),
+                            )
+                        ],
+                    )
+                return ChatMessage(
+                    role=MessageRole.ASSISTANT,
+                    content=None,
+                    tool_calls=[
+                        ChatMessageToolCall(
+                            id="call_2",
+                            type="function",
+                            function=ChatMessageToolCallFunction(
+                                name="final_answer",
+                                arguments={"answer": "done"},
+                            ),
+                        )
+                    ],
+                )
+
+        agent = ToolCallingAgent(tools=[archive_item], model=FakeToolCallModel(), max_steps=3)
+        result = agent.run("Archive item")
+        assert result == "done"
+        assert called == []
+        assert isinstance(agent.memory.steps[1].error, AgentParsingError)
+
+        # Empty string arguments should still default to {} rather than failing JSON parsing
+        @tool
+        def no_arg_tool() -> str:
+            """Tool taking no arguments."""
+            called.append("no_arg")
+            return "ok"
+
+        class EmptyArgsModel(Model):
+            def __init__(self):
+                super().__init__()
+                self.step = 0
+
+            def generate(self, messages, stop_sequences=None, tools_to_call_from=None, **kwargs):
+                self.step += 1
+                if self.step == 1:
+                    return ChatMessage(
+                        role=MessageRole.ASSISTANT,
+                        content=None,
+                        tool_calls=[
+                            ChatMessageToolCall(
+                                id="call_1",
+                                type="function",
+                                function=ChatMessageToolCallFunction(
+                                    name="no_arg_tool",
+                                    arguments="",
+                                ),
+                            )
+                        ],
+                    )
+                return ChatMessage(
+                    role=MessageRole.ASSISTANT,
+                    content=None,
+                    tool_calls=[
+                        ChatMessageToolCall(
+                            id="call_2",
+                            type="function",
+                            function=ChatMessageToolCallFunction(
+                                name="final_answer",
+                                arguments={"answer": "ok"},
+                            ),
+                        )
+                    ],
+                )
+
+        agent2 = ToolCallingAgent(tools=[no_arg_tool], model=EmptyArgsModel(), max_steps=3)
+        assert agent2.run("Run no-arg tool") == "ok"
+        assert called == ["no_arg"]
+
     @pytest.mark.skip(
         reason="Test is not properly implemented (GH-1255) because fake_tools should have the same name. "
         "Additionally, it uses CodeAgent instead of ToolCallingAgent (GH-1409)"

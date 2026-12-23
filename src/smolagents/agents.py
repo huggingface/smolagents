@@ -1333,7 +1333,17 @@ class ToolCallingAgent(MultiStepAgent):
                 raise AgentParsingError(f"Error while parsing tool call from model output: {e}", self.logger)
         else:
             for tool_call in chat_message.tool_calls:
-                tool_call.function.arguments = parse_json_if_needed(tool_call.function.arguments)
+                args = tool_call.function.arguments
+                if isinstance(args, str):
+                    if args.strip():
+                        try:
+                            tool_call.function.arguments = json.loads(args)
+                        except json.JSONDecodeError as e:
+                            raise AgentParsingError(
+                                f"Error while parsing tool call arguments from model output: {e}", self.logger
+                            ) from e
+                    else:
+                        tool_call.function.arguments = {}
         final_answer, got_final_answer = None, False
         for output in self.process_tool_calls(chat_message, memory_step):
             yield output
