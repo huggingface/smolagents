@@ -420,12 +420,47 @@ def evaluate_lambda(
     custom_tools: dict[str, Callable],
     authorized_imports: list[str],
 ) -> Callable:
-    args = [arg.arg for arg in lambda_expression.args.args]
+    arguments = lambda_expression.args
+    positional = [arg.arg for arg in arguments.posonlyargs] + [arg.arg for arg in arguments.args]
+    default_values = [
+        evaluate_ast(d, state, static_tools, custom_tools, authorized_imports) for d in arguments.defaults
+    ]
+    defaults = dict(zip(positional[len(positional) - len(default_values) :], default_values)) if default_values else {}
+    kwonly_defaults = [
+        None if default is None else evaluate_ast(default, state, static_tools, custom_tools, authorized_imports)
+        for default in arguments.kw_defaults
+    ]
+    posonly_count = len(arguments.posonlyargs)
+    vararg_name = arguments.vararg.arg if arguments.vararg else None
+    kwarg_name = arguments.kwarg.arg if arguments.kwarg else None
 
-    def lambda_func(*values: Any) -> Any:
+    def lambda_func(*values: Any, **kwargs: Any) -> Any:
+        if vararg_name is None and len(values) > len(positional):
+            raise InterpreterError(f"lambda takes {len(positional)} positional arguments but {len(values)} were given")
+
         new_state = state.copy()
-        for arg, value in zip(args, values):
-            new_state[arg] = value
+        extra_kwargs = dict(kwargs)
+        # A parameter is a local name, so its default must shadow any outer value.
+        # Install the defaults first and let explicit bindings overwrite them.
+        new_state.update(defaults)
+        # Positional arguments bind in order, including the positional-only ones.
+        for name, value in zip(positional, values):
+            new_state[name] = value
+        # Remaining positional-or-keyword parameters may arrive as keywords.
+        for index in range(len(values), len(positional)):
+            name = positional[index]
+            if index >= posonly_count and name in extra_kwargs:
+                new_state[name] = extra_kwargs.pop(name)
+        if vararg_name is not None:
+            new_state[vararg_name] = tuple(values[len(positional) :])
+        # Use the AST entry to tell "no default" apart from an explicit default of None.
+        for arg, default, default_ast in zip(arguments.kwonlyargs, kwonly_defaults, arguments.kw_defaults):
+            if arg.arg in extra_kwargs:
+                new_state[arg.arg] = extra_kwargs.pop(arg.arg)
+            elif default_ast is not None:
+                new_state[arg.arg] = default
+        if kwarg_name is not None:
+            new_state[kwarg_name] = extra_kwargs
         return evaluate_ast(
             lambda_expression.body,
             new_state,
@@ -446,6 +481,9 @@ def evaluate_while(
 ) -> None:
     iterations = 0
     while evaluate_ast(while_loop.test, state, static_tools, custom_tools, authorized_imports):
+        iterations += 1
+        if iterations > MAX_WHILE_ITERATIONS:
+            raise InterpreterError(f"Maximum number of {MAX_WHILE_ITERATIONS} iterations in While loop exceeded")
         for node in while_loop.body:
             try:
                 evaluate_ast(node, state, static_tools, custom_tools, authorized_imports)
@@ -453,9 +491,6 @@ def evaluate_while(
                 return None
             except ContinueException:
                 break
-        iterations += 1
-        if iterations > MAX_WHILE_ITERATIONS:
-            raise InterpreterError(f"Maximum number of {MAX_WHILE_ITERATIONS} iterations in While loop exceeded")
     return None
 
 
@@ -803,16 +838,44 @@ def set_value(
         if target.id in static_tools:
             raise InterpreterError(f"Cannot assign to name '{target.id}': doing this would erase the existing tool!")
         state[target.id] = value
-    elif isinstance(target, ast.Tuple):
-        if not isinstance(value, tuple):
-            if hasattr(value, "__iter__") and not isinstance(value, (str, bytes)):
-                value = tuple(value)
-            else:
-                raise InterpreterError("Cannot unpack non-tuple value")
-        if len(target.elts) != len(value):
-            raise InterpreterError("Cannot unpack tuple of wrong size")
-        for i, elem in enumerate(target.elts):
-            set_value(elem, value[i], state, static_tools, custom_tools, authorized_imports)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        # Unpacking assignment, matching CPython: any iterable is accepted, and a single
+        # starred target absorbs the surplus into a list (e.g. `a, *b = [1, 2, 3]`).
+        elts = target.elts
+        starred_positions = [i for i, elem in enumerate(elts) if isinstance(elem, ast.Starred)]
+        if len(starred_positions) > 1:
+            raise InterpreterError("multiple starred expressions in assignment")
+        try:
+            values = list(value)
+        except TypeError:
+            raise InterpreterError(f"cannot unpack non-iterable {type(value).__name__} object") from None
+        if starred_positions:
+            star_index = starred_positions[0]
+            n_after = len(elts) - star_index - 1
+            if len(values) < star_index + n_after:
+                raise InterpreterError(
+                    f"not enough values to unpack (expected at least {star_index + n_after}, got {len(values)})"
+                )
+            split_after = len(values) - n_after
+            for elem, val in zip(elts[:star_index], values[:star_index]):
+                set_value(elem, val, state, static_tools, custom_tools, authorized_imports)
+            set_value(
+                elts[star_index].value,
+                values[star_index:split_after],
+                state,
+                static_tools,
+                custom_tools,
+                authorized_imports,
+            )
+            for elem, val in zip(elts[star_index + 1 :], values[split_after:]):
+                set_value(elem, val, state, static_tools, custom_tools, authorized_imports)
+        else:
+            if len(values) < len(elts):
+                raise InterpreterError(f"not enough values to unpack (expected {len(elts)}, got {len(values)})")
+            if len(values) > len(elts):
+                raise InterpreterError(f"too many values to unpack (expected {len(elts)})")
+            for elem, val in zip(elts, values):
+                set_value(elem, val, state, static_tools, custom_tools, authorized_imports)
     elif isinstance(target, ast.Subscript):
         obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
         key = evaluate_ast(target.slice, state, static_tools, custom_tools, authorized_imports)

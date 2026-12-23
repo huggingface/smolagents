@@ -33,6 +33,16 @@ class TestRemotePythonExecutor:
         # No new packages should be installed
         assert "!pip install" not in executor.run_code_raise_errors.call_args.args[0]
 
+    def test_install_packages_quotes_spaced_requirements(self):
+        executor = RemotePythonExecutor(additional_imports=[], logger=MagicMock())
+        executor.run_code_raise_errors = MagicMock(
+            return_value=CodeOutput(output=None, logs="", is_final_answer=False)
+        )
+        result = executor.install_packages(["humanize == 4.12.3", "numpy"])
+        sent_code = executor.run_code_raise_errors.call_args.args[0]
+        assert sent_code == "!pip install 'humanize == 4.12.3' numpy"
+        assert result == ["humanize == 4.12.3", "numpy"]
+
     def test_send_variables_with_empty_dict_is_noop(self):
         executor = RemotePythonExecutor(additional_imports=[], logger=MagicMock())
         executor.run_code_raise_errors = MagicMock()
