@@ -69,13 +69,20 @@ def get_imports(code: str) -> list[str]:
         `list[str]`: List of all packages required to use the input code.
     """
     code = textwrap.dedent(code).strip()
-    tree = ast.parse(code)
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
     imports: set[str] = set()
+    try_nodes = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
 
     def visit(node: ast.AST, in_try_block: bool = False, in_flash_attn_block: bool = False) -> None:
-        if isinstance(node, ast.Try):
-            for child in node.body + node.handlers + node.orelse + node.finalbody:
-                visit(child, in_try_block=True, in_flash_attn_block=in_flash_attn_block)
+        if isinstance(node, try_nodes):
+            in_guarded_try = in_try_block or bool(node.handlers)
+            for child in node.body + node.handlers + node.orelse:
+                visit(child, in_try_block=in_guarded_try, in_flash_attn_block=in_flash_attn_block)
+            for child in node.finalbody:
+                visit(child, in_try_block=in_try_block, in_flash_attn_block=in_flash_attn_block)
             return
 
         if isinstance(node, ast.If):
@@ -84,11 +91,17 @@ def get_imports(code: str) -> list[str]:
                 and isinstance(node.test.func, ast.Name)
                 and re.fullmatch(r"is_flash_attn[a-zA-Z0-9_]*available", node.test.func.id) is not None
             )
-            for child in node.body + node.orelse:
+            for child in node.body:
                 visit(
                     child,
                     in_try_block=in_try_block,
                     in_flash_attn_block=in_flash_attn_block or is_flash_attn_guard,
+                )
+            for child in node.orelse:
+                visit(
+                    child,
+                    in_try_block=in_try_block,
+                    in_flash_attn_block=in_flash_attn_block,
                 )
             return
 
