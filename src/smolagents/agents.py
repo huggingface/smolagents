@@ -950,14 +950,12 @@ You have been provided with these additional arguments, that you can access dire
             f.writelines(f"{r}\n" for r in agent_dict["requirements"])
 
         # Make agent.py file with Gradio UI
-        agent_name = f"agent_{self.name}" if getattr(self, "name", None) else "agent"
         managed_agent_relative_path = relative_path + "." if relative_path is not None else ""
         app_template = create_agent_gradio_app_template()
 
         # Render the app.py file from Jinja2 template
         app_text = app_template.render(
             {
-                "agent_name": agent_name,
                 "class_name": class_name,
                 "agent_dict": agent_dict,
                 "tools": self.tools,

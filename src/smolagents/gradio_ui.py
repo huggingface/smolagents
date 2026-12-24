@@ -13,16 +13,20 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import copy
 import os
 import re
 import shutil
+import uuid
 from pathlib import Path
-from typing import Generator
+from typing import Callable, Generator
 
 from smolagents.agent_types import AgentAudio, AgentImage, AgentText
 from smolagents.agents import MultiStepAgent, PlanningStep
-from smolagents.memory import ActionStep, FinalAnswerStep
+from smolagents.local_python_executor import LocalPythonExecutor
+from smolagents.memory import ActionStep, AgentMemory, CallbackRegistry, FinalAnswerStep
 from smolagents.models import ChatMessageStreamDelta, MessageRole, agglomerate_stream_deltas
+from smolagents.monitoring import Monitor
 from smolagents.utils import _is_package_available
 
 
@@ -276,25 +280,63 @@ def stream_to_gradio(
             yield text
 
 
+def _copy_agent(agent: MultiStepAgent) -> MultiStepAgent:
+    """Copy an agent with its own memory, state and Python executor. The model, tools and logger are shared."""
+    new_agent = copy.copy(agent)
+    new_agent.state = {}
+    new_agent.memory = AgentMemory(agent.system_prompt)
+    new_agent.monitor = Monitor(agent.model, agent.logger)
+    # The registry holds the `update_metrics` method of the original monitor: point it to the new one
+    new_agent.step_callbacks = CallbackRegistry()
+    for step_cls, callbacks in agent.step_callbacks._callbacks.items():
+        for callback in callbacks:
+            if callback == agent.monitor.update_metrics:
+                callback = new_agent.monitor.update_metrics
+            new_agent.step_callbacks.register(step_cls, callback)
+    new_agent.managed_agents = {name: _copy_agent(managed) for name, managed in agent.managed_agents.items()}
+    if hasattr(agent, "python_executor"):
+        # Keep its configuration, but not the variables and functions defined by the code it ran
+        new_agent.python_executor = copy.copy(agent.python_executor)
+        new_agent.python_executor.state = {"__name__": "__main__"}
+        new_agent.python_executor.custom_tools = {}
+    return new_agent
+
+
+def _can_copy_agent(agent: MultiStepAgent) -> bool:
+    """Only the built-in local executor can be copied: not a remote sandbox executor, nor one passed by the user."""
+    if type(getattr(agent, "python_executor", None)) not in (type(None), LocalPythonExecutor):
+        return False
+    return all(_can_copy_agent(managed_agent) for managed_agent in agent.managed_agents.values())
+
+
 class GradioUI:
     """
     Gradio interface for interacting with a [`MultiStepAgent`].
 
     This class provides a web interface to interact with the agent in real-time, allowing users to submit prompts, upload files, and receive responses in a chat-like format.
     It uses the modern [`gradio.ChatInterface`] component for a native chatbot experience.
+    Each browser session has its own agent: its memory, its variables and its uploaded files are not shared with other sessions.
+    The model, the tools and the step callbacks are shared, so they must not keep data of a user. So are the attributes that
+    a subclass of the agent adds: pass a function that creates the agent if they hold data of a user.
+    Variables set on the agent before it is passed (`agent.state`, executor variables) are not copied: set them in the
+    function that creates the agent. The agent of a session is cleaned up when Gradio deletes the session, about one hour
+    after its tab is closed.
     It can reset the agent's memory at the start of each interaction if desired.
     It supports file uploads via multimodal input.
     This class requires the `gradio` extra to be installed: `pip install 'smolagents[gradio]'`.
 
     Args:
-        agent ([`MultiStepAgent`]): The agent to interact with.
-        file_upload_folder (`str`, *optional*): The folder where uploaded files will be saved.
+        agent ([`MultiStepAgent`] or `Callable`): The agent to interact with, which is copied for each session.
+            An agent that runs its code in a sandbox or in a custom executor cannot be copied: pass a function without
+            arguments that returns a new agent instead. It is called once per session.
+        file_upload_folder (`str`, *optional*): The folder where uploaded files will be saved, in one subfolder per session.
             If not provided, file uploads are disabled.
         reset_agent_memory (`bool`, *optional*, defaults to `False`): Whether to reset the agent's memory at the start of each interaction.
             If `True`, the agent will not remember previous interactions.
 
     Raises:
         ModuleNotFoundError: If the `gradio` extra is not installed.
+        ValueError: If the agent cannot be copied for each session.
 
     Example:
         ```python
@@ -307,28 +349,50 @@ class GradioUI:
         ```
     """
 
-    def __init__(self, agent: MultiStepAgent, file_upload_folder: str | None = None, reset_agent_memory: bool = False):
+    def __init__(
+        self,
+        agent: MultiStepAgent | Callable[[], MultiStepAgent],
+        file_upload_folder: str | None = None,
+        reset_agent_memory: bool = False,
+    ):
         if not _is_package_available("gradio"):
             raise ModuleNotFoundError(
                 "Please install 'gradio' extra to use the GradioUI: `pip install 'smolagents[gradio]'`"
             )
+        if isinstance(agent, MultiStepAgent) and not _can_copy_agent(agent):
+            raise ValueError(
+                "GradioUI needs one agent per session, and an agent with a remote or custom executor cannot be copied. "
+                "Pass a function that returns a new agent instead: `GradioUI(lambda: CodeAgent(...))`."
+            )
         self.agent = agent
         self.file_upload_folder = Path(file_upload_folder) if file_upload_folder is not None else None
         self.reset_agent_memory = reset_agent_memory
-        self.name = getattr(agent, "name") or "Agent interface"
+        self.name = getattr(agent, "name", None) or "Agent interface"
         self.description = getattr(agent, "description", None)
         if self.file_upload_folder is not None:
             if not self.file_upload_folder.exists():
                 self.file_upload_folder.mkdir(parents=True, exist_ok=True)
 
-    def _save_uploaded_file(self, file_path: str) -> str:
+    def _get_session_agent(self, session: dict) -> MultiStepAgent:
+        """Return the agent of the session, created at its first message."""
+        if "agent" not in session:
+            session["agent"] = _copy_agent(self.agent) if isinstance(self.agent, MultiStepAgent) else self.agent()
+        return session["agent"]
+
+    def _delete_session(self, session: dict):
+        """Release the resources of the session agent, such as its sandbox."""
+        if hasattr(session.get("agent"), "cleanup"):
+            session["agent"].cleanup()
+
+    def _save_uploaded_file(self, file_path: str, subfolder: str = "") -> str:
         """Save an uploaded file to the upload folder and return the new path."""
         if self.file_upload_folder is None:
             return file_path
 
         original_name = os.path.basename(file_path)
         sanitized_name = re.sub(r"[^\w\-.]", "_", original_name)
-        dest_path = os.path.join(self.file_upload_folder, sanitized_name)
+        dest_path = os.path.join(self.file_upload_folder, subfolder, sanitized_name)
+        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         shutil.copy(file_path, dest_path)
         return dest_path
 
@@ -359,7 +423,7 @@ class GradioUI:
         file_path = self._save_uploaded_file(file.name)
         return gr.Textbox(value=f"File uploaded: {file_path}", visible=True), file_uploads_log + [file_path]
 
-    def _process_message(self, message: str | dict) -> tuple[str, list[str] | None]:
+    def _process_message(self, message: str | dict, session: dict) -> tuple[str, list[str] | None]:
         """Process incoming message and extract text and files."""
         if isinstance(message, str):
             return message, None
@@ -368,24 +432,26 @@ class GradioUI:
         files = message.get("files", [])
 
         if files and self.file_upload_folder:
-            saved_files = [self._save_uploaded_file(f) for f in files]
+            subfolder = session.setdefault("upload_subfolder", uuid.uuid4().hex)
+            saved_files = [self._save_uploaded_file(f, subfolder) for f in files]
             if saved_files:
                 text += f"\nYou have been provided with these files: {saved_files}"
             return text, saved_files
 
         return text, files if files else None
 
-    def _stream_response(self, message: str | dict, history: list[dict]) -> Generator:  # noqa: ARG002
+    def _stream_response(self, message: str | dict, history: list[dict], session: dict) -> Generator:  # noqa: ARG002
         """Stream agent responses for ChatInterface."""
         import gradio as gr
 
-        task, task_files = self._process_message(message)
+        agent = self._get_session_agent(session)
+        task, task_files = self._process_message(message, session)
 
         all_messages: list[gr.ChatMessage] = []
         accumulated_events: list[ChatMessageStreamDelta] = []
         streaming_msg_idx: int | None = None
 
-        for event in self.agent.run(
+        for event in agent.run(
             task, images=task_files, stream=True, reset=self.reset_agent_memory, additional_args=None
         ):
             if isinstance(event, ActionStep | PlanningStep | FinalAnswerStep):
@@ -396,7 +462,7 @@ class GradioUI:
 
                 for msg in pull_messages_from_step(
                     event,
-                    skip_model_outputs=getattr(self.agent, "stream_outputs", False),
+                    skip_model_outputs=getattr(agent, "stream_outputs", False),
                 ):
                     all_messages.append(
                         gr.ChatMessage(
@@ -405,7 +471,7 @@ class GradioUI:
                             metadata=msg.metadata,
                         )
                     )
-                    yield all_messages
+                    yield all_messages, session
                 accumulated_events = []
             elif isinstance(event, ChatMessageStreamDelta):
                 accumulated_events.append(event)
@@ -417,17 +483,21 @@ class GradioUI:
                     all_messages.append(msg)
                 else:
                     all_messages[streaming_msg_idx] = msg
-                yield all_messages
+                yield all_messages, session
 
-    def launch(self, share: bool = True, **kwargs):
+    def launch(self, share: bool = False, debug: bool = True, **kwargs):
         """
         Launch the Gradio app with the agent interface.
 
         Args:
-            share (`bool`, defaults to `True`): Whether to share the app publicly.
+            share (`bool`, defaults to `False`): Whether to share the app publicly, with a link that gives access to
+                anyone who has it. Pass also `auth` to ask for a username and a password. Anyone with access can make the
+                agent run code and use its tools. The default local executor is not a sandbox: it runs
+                that code on your machine, so use a sandbox executor for a public app.
+            debug (`bool`, defaults to `True`): Whether to block the main thread and print the errors of the app.
             **kwargs: Additional keyword arguments to pass to the Gradio launch method.
         """
-        self.create_app().launch(debug=True, share=share, **kwargs)
+        self.create_app().launch(debug=debug, share=share, **kwargs)
 
     def create_app(self):
         import gradio as gr
@@ -450,12 +520,17 @@ class GradioUI:
             **type_messages_kwarg,
         )
 
+        session = gr.State({}, delete_callback=self._delete_session)
         demo = gr.ChatInterface(
             fn=self._stream_response,
             chatbot=chatbot,
             title=self.name.replace("_", " ").capitalize(),
             multimodal=self.file_upload_folder is not None,
             save_history=True,
+            # The state is also an output, so that Gradio deletes it, and cleans up its agent, when the session ends
+            additional_inputs=session,
+            additional_outputs=session,
+            additional_inputs_accordion=gr.Accordion(visible=False),
             **type_messages_kwarg,
         )
         return demo

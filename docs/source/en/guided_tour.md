@@ -627,6 +627,14 @@ GradioUI(agent).launch()
 Under the hood, when the user types a new answer, the agent is launched with `agent.run(user_request, reset=False)`.
 The `reset=False` flag means the agent's memory is not flushed before launching this new task, which lets the conversation go on.
 
+Each browser session has its own copy of the agent, so users do not see each other's conversations, variables or uploaded files. The model, the tools and the step callbacks are shared: do not keep user data in them. An agent that runs its code in a [sandbox](./tutorials/secure_code_execution) cannot be copied: pass a function that creates it instead, which is called once per session. With Docker, give each container its own port.
+
+```py
+GradioUI(lambda: CodeAgent(tools=[], model=model, executor_type="e2b")).launch()
+```
+
+The app is only available on your machine. To get a public link, use `launch(share=True, auth=("username", "password"))`. Anyone with access to the app can make the agent run code and use its tools. The default local executor runs that code on your machine and is not a security boundary, so use a [sandbox](./tutorials/secure_code_execution) such as E2B for a public app.
+
 You can also use this `reset=False` argument to keep the conversation going in any other agentic application.
 
 In gradio UIs, if you want to allow users to interrupt a running agent, you could do this with a button that triggers method `agent.interrupt()`.
