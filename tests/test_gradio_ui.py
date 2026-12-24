@@ -16,16 +16,20 @@
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 import pytest
+from gradio_client import Client
 
 from smolagents.agent_types import AgentAudio, AgentImage, AgentText
-from smolagents.gradio_ui import GradioUI, pull_messages_from_step, stream_to_gradio
+from smolagents.agents import CodeAgent
+from smolagents.gradio_ui import GradioUI, _copy_agent, pull_messages_from_step, stream_to_gradio
+from smolagents.local_python_executor import LocalPythonExecutor
 from smolagents.memory import ActionStep, FinalAnswerStep, PlanningStep, ToolCall
-from smolagents.models import ChatMessageStreamDelta
-from smolagents.monitoring import Timing, TokenUsage
+from smolagents.models import ChatMessage, ChatMessageStreamDelta, MessageRole, Model
+from smolagents.monitoring import LogLevel, Timing, TokenUsage
 
 
 class GradioUITester(unittest.TestCase):
@@ -377,3 +381,151 @@ class TestPullMessagesFromStep:
         step = UnsupportedStep()
         with pytest.raises(ValueError, match="Unsupported step type"):
             list(pull_messages_from_step(step))
+
+
+class EchoCodeModel(Model):
+    """Model that returns the code written after `CODE:` in the last task, and records its input messages."""
+
+    def __init__(self):
+        super().__init__(model_id="echo-code")
+        self.inputs = []
+
+    def generate(self, messages, **kwargs):
+        texts = ["".join(part.get("text", "") for part in message.content) for message in messages]
+        self.inputs.append("\n".join(texts))
+        code = [text for text in texts if "CODE:" in text][-1].split("CODE:")[-1].split("\nYou have been")[0]
+        return ChatMessage(role=MessageRole.ASSISTANT, content=f"<code>\n{code}\n</code>")
+
+
+class TestGradioUISessions:
+    """Each client has its own session, as each browser tab does."""
+
+    def launch(self, ui):
+        app = ui.create_app()
+        _, url, _ = app.launch(server_name="127.0.0.1", prevent_thread_lock=True, quiet=True)
+        return app, url
+
+    def ask(self, client, message):
+        # The name of the chat endpoint depends on the version of Gradio
+        api_name = next(iter(client.view_api(print_info=False, return_format="dict")["named_endpoints"]))
+        return str(client.predict(message, api_name=api_name))
+
+    @pytest.mark.parametrize("reset_agent_memory", [False, True])
+    def test_sessions_do_not_share_the_agent(self, reset_agent_memory):
+        model = EchoCodeModel()
+        agent = CodeAgent(tools=[], model=model, max_steps=1, verbosity_level=LogLevel.OFF)
+        app, url = self.launch(GradioUI(agent, reset_agent_memory=reset_agent_memory))
+        try:
+            first, second = Client(url, verbose=False), Client(url, verbose=False)
+            self.ask(first, "blue heron CODE:note = 'first-note'; final_answer('done')")
+            model.inputs.clear()
+            assert "first-note" not in self.ask(second, "CODE:final_answer(note)")
+            assert not any("blue heron" in text for text in model.inputs)
+            # The first session keeps its variables, and its conversation unless it is reset
+            model.inputs.clear()
+            assert "first-note" in self.ask(first, "CODE:final_answer(note)")
+            assert any("blue heron" in text for text in model.inputs) is not reset_agent_memory
+        finally:
+            app.close()
+        assert agent.memory.steps == []
+        assert "note" not in agent.python_executor.state
+
+    def test_agent_function_is_called_once_per_session(self):
+        agents = []
+
+        def create_agent():
+            agents.append(CodeAgent(tools=[], model=EchoCodeModel(), max_steps=1, verbosity_level=LogLevel.OFF))
+            return agents[-1]
+
+        app, url = self.launch(GradioUI(create_agent))
+        try:
+            first, second = Client(url, verbose=False), Client(url, verbose=False)
+            for client in (first, first, second):
+                self.ask(client, "CODE:final_answer('done')")
+        finally:
+            app.close()
+        assert len(agents) == 2
+
+    def test_uploaded_files_with_the_same_name(self, tmp_path):
+        agent = CodeAgent(tools=[], model=EchoCodeModel(), max_steps=1, verbosity_level=LogLevel.OFF)
+        ui = GradioUI(agent, file_upload_folder=str(tmp_path / "uploads"))
+        source = tmp_path / "notes.txt"
+        paths = []
+        for text, session in [("first", {}), ("second", {})]:
+            source.write_text(text)
+            _, files = ui._process_message({"text": "", "files": [str(source)]}, session)
+            paths.extend(files)
+        assert [open(path).read() for path in paths] == ["first", "second"]
+
+
+class TestGradioUIAgentCopy:
+    def test_copy_agent(self):
+        steps = []
+        managed_agent = CodeAgent(tools=[], model=EchoCodeModel(), name="helper", description="Helps.")
+        executor = LocalPythonExecutor(["json"], timeout_seconds=7)
+        agent = CodeAgent(
+            tools=[],
+            model=EchoCodeModel(),
+            executor=executor,
+            managed_agents=[managed_agent],
+            step_callbacks=[steps.append],
+            verbosity_level=LogLevel.OFF,
+        )
+        agent.run("CODE:def f(): return 1\nnote = 1; final_answer('done')")
+        new_agent = _copy_agent(agent)
+        assert new_agent.memory.steps == []
+        assert new_agent.python_executor.state == {"__name__": "__main__"}
+        assert new_agent.python_executor.custom_tools == {}
+        assert new_agent.python_executor.timeout_seconds == 7
+        assert "json" in new_agent.python_executor.authorized_imports
+        assert new_agent.managed_agents["helper"] is not managed_agent
+        assert new_agent.managed_agents["helper"].python_executor is not managed_agent.python_executor
+        # The monitor of each agent only counts its own steps, and the callbacks are kept
+        new_agent.run("CODE:final_answer('done')")
+        assert len(agent.monitor.step_durations) == len(new_agent.monitor.step_durations) == 1
+        assert len(steps) == 2
+
+    def test_agent_with_a_custom_executor_is_rejected(self):
+        class CustomExecutor(LocalPythonExecutor):
+            pass
+
+        agent = CodeAgent(tools=[], model=EchoCodeModel(), executor=CustomExecutor([]))
+        with pytest.raises(ValueError, match="Pass a function that returns a new agent"):
+            GradioUI(agent)
+        GradioUI(lambda: agent)
+
+    def test_session_agent_is_cleaned_up_when_the_session_ends(self, monkeypatch):
+        # Gradio deletes the state of a closed session after 1 second instead of 1 hour
+        monkeypatch.setenv("GRADIO_IS_E2E_TEST", "1")
+        cleaned_up = []
+
+        class CustomExecutor(LocalPythonExecutor):
+            def cleanup(self):
+                cleaned_up.append(self)
+
+        def create_agent():
+            return CodeAgent(tools=[], model=EchoCodeModel(), executor=CustomExecutor([]), max_steps=1)
+
+        sessions = TestGradioUISessions()
+        app, url = sessions.launch(GradioUI(create_agent))
+        try:
+            for _ in range(2):
+                client = Client(url, verbose=False)
+                sessions.ask(client, "CODE:final_answer('done')")
+                client.close()
+            for _ in range(30):
+                if len(cleaned_up) == 2:
+                    break
+                time.sleep(0.5)
+        finally:
+            app.close()
+        assert len(cleaned_up) == 2
+
+    @pytest.mark.parametrize(
+        "kwargs, share, debug", [({}, False, True), ({"share": True, "debug": False}, True, False)]
+    )
+    def test_launch(self, kwargs, share, debug):
+        ui = GradioUI(CodeAgent(tools=[], model=EchoCodeModel()))
+        with patch("gradio.Blocks.launch") as launch:
+            ui.launch(**kwargs)
+        launch.assert_called_once_with(debug=debug, share=share)

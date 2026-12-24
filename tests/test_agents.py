@@ -2442,6 +2442,17 @@ class TestMultiAgents:
         )  # For now tool init parameters are forgotten
         assert agent2.model.kwargs["temperature"] == pytest.approx(0.5)
 
+    def test_saved_app_creates_a_new_agent_per_call(self, tmp_path, monkeypatch):
+        model = InferenceClientModel(model_id="Qwen/Qwen2.5-Coder-32B-Instruct")
+        managed_agent = CodeAgent(model=model, tools=[], name="helper", description="Helps.")
+        CodeAgent(model=model, tools=[], managed_agents=[managed_agent]).save(tmp_path)
+        monkeypatch.syspath_prepend(str(tmp_path))
+        import app
+
+        first, second = app.create_agent(), app.create_agent()
+        assert first is not second
+        assert first.managed_agents["helper"] is not second.managed_agents["helper"]
+
     def test_multiagents(self):
         class FakeModelMultiagentsManagerAgent(Model):
             model_id = "fake_model"
