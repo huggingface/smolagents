@@ -310,6 +310,36 @@ class TestModel:
             {"role": MessageRole.SYSTEM, "content": [{"type": "text", "text": "Start with FOO\nEnd with BAR"}]},
         ]
 
+    def test_get_clean_message_list_merges_consecutive_text_blocks(self):
+        messages = [
+            {"role": "assistant", "content": [{"type": "text", "text": "Prior."}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "End with BAR"}]},
+        ]
+
+        assert get_clean_message_list(messages) == [
+            {"role": MessageRole.ASSISTANT, "content": [{"type": "text", "text": "Prior.\nEnd with BAR"}]},
+        ]
+
+    @pytest.mark.parametrize("flatten_messages_as_text", [False, True])
+    @pytest.mark.parametrize("following_content", ["End with BAR", [{"type": "text", "text": "End with BAR"}]])
+    @pytest.mark.parametrize("empty_content", [None, []])
+    def test_get_clean_message_list_merges_after_empty_same_role_content(
+        self, empty_content, following_content, flatten_messages_as_text
+    ):
+        """A text block following a same-role message with no blocks reaches the provider exactly once (#3605)."""
+        messages = [
+            {"role": "assistant", "content": empty_content},
+            {"role": "assistant", "content": following_content},
+        ]
+
+        result = get_clean_message_list(messages, flatten_messages_as_text=flatten_messages_as_text)
+
+        assert result == [
+            {"role": MessageRole.ASSISTANT, "content": "End with BAR"}
+            if flatten_messages_as_text
+            else {"role": MessageRole.ASSISTANT, "content": [{"type": "text", "text": "End with BAR"}]}
+        ]
+
     @pytest.mark.skipif(not sys.platform.startswith("darwin"), reason="requires macOS")
     def test_get_mlx_message_no_tool(self):
         model = MLXModel(model_id="HuggingFaceTB/SmolLM2-135M-Instruct", max_tokens=10)
@@ -435,6 +465,25 @@ class TestInferenceClientModel:
         assert model.client.chat_completion.call_args.kwargs["messages"][0]["role"] == "system", (
             "role conversion should be applied"
         )
+
+    def test_generate_merges_text_block_after_empty_same_role_content(self):
+        """Regression for #3605: no crash and no leading newline when the previous same-role message has no blocks."""
+        model = InferenceClientModel(model_id="test-model", token="test-token")
+        model.client = MagicMock()
+        mock_response = model.client.chat_completion.return_value
+        mock_response.choices[0].message = ChatCompletionOutputMessage(role=MessageRole.ASSISTANT, content="ok")
+        mock_response.usage = MagicMock(prompt_tokens=2, completion_tokens=1)
+
+        model.generate(
+            messages=[
+                ChatMessage(role=MessageRole.ASSISTANT, content=None),
+                ChatMessage(role=MessageRole.ASSISTANT, content=[{"type": "text", "text": "Checking the result."}]),
+            ]
+        )
+
+        assert model.client.chat_completion.call_args.kwargs["messages"] == [
+            {"role": MessageRole.ASSISTANT, "content": [{"type": "text", "text": "Checking the result."}]}
+        ]
 
     def test_init_model_with_tokens(self):
         model = InferenceClientModel(model_id="test-model", token="abc")

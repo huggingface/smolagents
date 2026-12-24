@@ -351,7 +351,7 @@ def get_clean_message_list(
 
     def _message_content_as_text(content: str | list[dict[str, Any]] | None) -> str:
         if isinstance(content, list):
-            return content[0]["text"]
+            return content[0]["text"] if content else ""
         return content or ""
 
     def _message_content_as_blocks(content: str | list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -386,7 +386,9 @@ def get_clean_message_list(
 
         if len(output_message_list) > 0 and message.role == output_message_list[-1]["role"]:
             if flatten_messages_as_text:
-                output_message_list[-1]["content"] += "\n" + _message_content_as_text(message.content)
+                previous_text = output_message_list[-1]["content"]
+                separator = "\n" if previous_text else ""
+                output_message_list[-1]["content"] += separator + _message_content_as_text(message.content)
             else:
                 previous_content = output_message_list[-1]["content"]
                 if isinstance(previous_content, str) and not isinstance(message.content, list):
@@ -394,8 +396,14 @@ def get_clean_message_list(
                     continue
                 if isinstance(previous_content, str):
                     output_message_list[-1]["content"] = _message_content_as_blocks(previous_content)
+                elif previous_content is None:
+                    output_message_list[-1]["content"] = []
                 for el in _message_content_as_blocks(message.content):
-                    if el["type"] == "text" and output_message_list[-1]["content"][-1]["type"] == "text":
+                    if (
+                        el["type"] == "text"
+                        and output_message_list[-1]["content"]
+                        and output_message_list[-1]["content"][-1]["type"] == "text"
+                    ):
                         # Merge consecutive text messages rather than creating new ones
                         output_message_list[-1]["content"][-1]["text"] += "\n" + el["text"]
                     else:
