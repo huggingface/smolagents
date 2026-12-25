@@ -187,6 +187,19 @@ class TestTool:
 
         assert coolfunc.output_type == "number"
 
+    def test_tool_init_with_decorator_positional_only(self):
+        @tool
+        def add(a: int, /, b: int) -> int:
+            """Add two numbers.
+
+            Args:
+                a: first number
+                b: second number
+            """
+            return a + b
+
+        assert add(1, 2) == 3
+
     def test_tool_init_vanilla(self):
         class HFModelDownloadsTool(Tool):
             name = "model_download_counter"
