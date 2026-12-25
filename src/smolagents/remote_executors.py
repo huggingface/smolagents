@@ -95,16 +95,15 @@ class RemotePythonExecutor(PythonExecutor):
     def send_tools(self, tools: dict[str, Tool]):
         if "final_answer" in tools:
             self._patch_final_answer_with_exception(tools["final_answer"])
-        # Install tool packages
+        # Install tool packages (normalize package aliases before checking installed_packages)
+        package_aliases = {"PIL": "pillow"}
         packages_to_install = {
-            pkg
+            normalized
             for tool in tools.values()
             for pkg in tool.to_dict()["requirements"]
-            if pkg not in self.installed_packages + ["smolagents"]
+            for normalized in [package_aliases.get(pkg, pkg)]
+            if normalized not in self.installed_packages and normalized != "smolagents"
         }
-        if "PIL" in packages_to_install:
-            packages_to_install.discard("PIL")
-            packages_to_install.add("pillow")
         if packages_to_install:
             self.installed_packages += self.install_packages(list(packages_to_install))
         # Get tool definitions

@@ -33,6 +33,26 @@ class TestRemotePythonExecutor:
         # No new packages should be installed
         assert "!pip install" not in executor.run_code_raise_errors.call_args.args[0]
 
+    def test_send_tools_skips_reinstalling_pillow_alias(self):
+        """Tools requiring 'PIL' must not reinstall 'pillow' on subsequent send_tools calls (#3589)."""
+        executor = RemotePythonExecutor(additional_imports=[], logger=MagicMock())
+        executor.run_code_raise_errors = MagicMock(
+            return_value=CodeOutput(output=None, logs="", is_final_answer=False)
+        )
+        tools = {"final_answer": FinalAnswerTool()}
+
+        executor.send_tools(tools)
+        executor.send_tools(tools)
+
+        pip_calls = [
+            call.args[0]
+            for call in executor.run_code_raise_errors.call_args_list
+            if call.args[0].startswith("!pip install")
+        ]
+        assert len(pip_calls) == 1
+        assert set(pip_calls[0].removeprefix("!pip install ").split()) == {"numpy", "pillow"}
+        assert set(executor.installed_packages) == {"numpy", "pillow"}
+
     def test_install_packages_quotes_spaced_requirements(self):
         executor = RemotePythonExecutor(additional_imports=[], logger=MagicMock())
         executor.run_code_raise_errors = MagicMock(
