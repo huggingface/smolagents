@@ -151,7 +151,7 @@ import os
 from smolagents import OpenAIModel
 
 model = OpenAIModel(
-    model_id="gpt-4o",
+    model_id="gpt-5",
     api_base="https://api.openai.com/v1",
     api_key=os.environ["OPENAI_API_KEY"],
 )
@@ -161,7 +161,7 @@ You can pass any keyword arguments supported by the underlying model (such as `t
 
 ```py
 model = OpenAIModel(
-    model_id="gpt-4o",
+    model_id="gpt-5",
     api_base="https://api.openai.com/v1",
     api_key=os.environ["OPENAI_API_KEY"],
     temperature=0.7,
