@@ -310,6 +310,28 @@ class TestModel:
             {"role": MessageRole.SYSTEM, "content": [{"type": "text", "text": "Start with FOO\nEnd with BAR"}]},
         ]
 
+    @pytest.mark.parametrize("empty_content", [None, []])
+    def test_get_clean_message_list_merges_after_empty_content(self, empty_content):
+        messages = [
+            ChatMessage(role=MessageRole.ASSISTANT, content=empty_content),
+            ChatMessage(role=MessageRole.ASSISTANT, content=[{"type": "text", "text": "Checking the result."}]),
+        ]
+
+        assert get_clean_message_list(messages) == [
+            {"role": MessageRole.ASSISTANT, "content": [{"type": "text", "text": "Checking the result."}]},
+        ]
+
+    @pytest.mark.parametrize("empty_content", [None, []])
+    def test_get_clean_message_list_merges_string_after_empty_content(self, empty_content):
+        messages = [
+            ChatMessage(role=MessageRole.USER, content=empty_content),
+            ChatMessage(role=MessageRole.USER, content="Hello!"),
+        ]
+
+        assert get_clean_message_list(messages) == [
+            {"role": MessageRole.USER, "content": [{"type": "text", "text": "Hello!"}]},
+        ]
+
     @pytest.mark.skipif(not sys.platform.startswith("darwin"), reason="requires macOS")
     def test_get_mlx_message_no_tool(self):
         model = MLXModel(model_id="HuggingFaceTB/SmolLM2-135M-Instruct", max_tokens=10)
