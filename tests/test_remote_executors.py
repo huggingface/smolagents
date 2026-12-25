@@ -148,6 +148,18 @@ class TestE2BExecutorUnit:
                 mock_sandbox.return_value.kill.assert_called_once()
             assert logger.log.call_count >= 2  # Should log start and completion messages
 
+    def test_cleanup_terminates_sandbox_when_logger_fails(self):
+        """Sandbox termination must still run and not mask task errors when cleanup logging raises (#3592)."""
+        logger = MagicMock()
+        with patch("e2b_code_interpreter.Sandbox") as mock_sandbox:
+            executor = E2BExecutor(additional_imports=[], logger=logger, api_key="dummy-api-key")
+            sandbox = mock_sandbox.create.return_value if mock_sandbox.create.called else mock_sandbox.return_value
+            logger.log.side_effect = ValueError("I/O operation on closed file.")
+            logger.log_error.side_effect = ValueError("I/O operation on closed file.")
+            executor.cleanup()
+            sandbox.kill.assert_called_once()
+            assert not hasattr(executor, "sandbox")
+
 
 @pytest.fixture
 def e2b_executor():
@@ -269,6 +281,32 @@ class TestDockerExecutorUnit:
             # Verify container was stopped and removed
             mock_container.stop.assert_called_once()
             mock_container.remove.assert_called_once()
+
+    def test_cleanup_stops_container_when_logger_fails(self):
+        """Docker container stop/remove must still run if cleanup logging raises (#3592)."""
+        logger = MagicMock()
+        with (
+            patch("docker.from_env") as mock_docker_client,
+            patch("requests.get") as mock_get,
+            patch("requests.post") as mock_post,
+            patch("websocket.create_connection"),
+        ):
+            mock_container = MagicMock()
+            mock_container.status = "running"
+            mock_container.short_id = "test123"
+            mock_docker_client.return_value.containers.run.return_value = mock_container
+            mock_docker_client.return_value.images.get.return_value = MagicMock()
+            mock_get.return_value.status_code = 200
+            mock_post.return_value.status_code = 201
+            mock_post.return_value.json.return_value = {"id": "test-kernel-id"}
+
+            executor = DockerExecutor(additional_imports=[], logger=logger, build_new_image=False)
+            logger.log.side_effect = ValueError("closed")
+            logger.log_error.side_effect = ValueError("closed")
+            executor.cleanup()
+            mock_container.stop.assert_called_once()
+            mock_container.remove.assert_called_once()
+            assert not hasattr(executor, "container")
 
 
 class CommonDockerExecutorIntegration:
@@ -624,4 +662,34 @@ class TestBlaxelExecutorUnit:
         # Verify that delete_sandbox.sync was called
         assert mock_delete_sandbox.sync.called
         # Verify sandbox reference was cleaned up
+        assert not hasattr(executor, "sandbox")
+
+    @patch("smolagents.remote_executors._create_kernel_http")
+    @patch("blaxel.core.SandboxInstance")
+    @patch("blaxel.core.settings")
+    def test_blaxel_executor_cleanup_with_failing_logger(
+        self, mock_settings, mock_sandbox_instance, mock_create_kernel
+    ):
+        """BlaxelExecutor cleanup must still delete sandbox if logging raises (#3592)."""
+        mod = importlib.import_module("blaxel.core.client.api.compute")
+        create_sandbox_patcher = patch.object(mod, "create_sandbox")
+        mock_create_sandbox = create_sandbox_patcher.start()
+        delete_sandbox_patcher = patch.object(mod, "delete_sandbox")
+        mock_delete_sandbox = delete_sandbox_patcher.start()
+
+        logger = MagicMock()
+        mock_settings.headers = {}
+        mock_create_sandbox.sync.return_value = MagicMock()
+        mock_sandbox = MagicMock()
+        mock_sandbox.metadata = MagicMock(url="https://test-sandbox.bl.run")
+        mock_sandbox_instance.return_value = mock_sandbox
+        mock_create_kernel.return_value = "kernel-123"
+
+        executor = BlaxelExecutor(additional_imports=[], logger=logger)
+        logger.log.side_effect = ValueError("closed")
+        executor.cleanup()
+        create_sandbox_patcher.stop()
+        delete_sandbox_patcher.stop()
+
+        assert mock_delete_sandbox.sync.called
         assert not hasattr(executor, "sandbox")

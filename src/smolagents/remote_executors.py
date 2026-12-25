@@ -23,7 +23,7 @@ import secrets
 import shlex
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, suppress
 from io import BytesIO
 from textwrap import dedent
 from typing import Any, Optional
@@ -79,6 +79,16 @@ class RemotePythonExecutor(PythonExecutor):
         self.allow_pickle = allow_pickle
         self.logger.log("Initializing executor, hold on...")
         self.installed_packages = []
+
+    def _safe_log(self, message: str, level: LogLevel = LogLevel.INFO) -> None:
+        """Log a message on a best-effort basis, ignoring logger errors during cleanup."""
+        with suppress(Exception):
+            self.logger.log(message, level=level)
+
+    def _safe_log_error(self, message: str) -> None:
+        """Log an error on a best-effort basis, ignoring logger errors during cleanup."""
+        with suppress(Exception):
+            self.logger.log_error(message)
 
     def run_code_raise_errors(self, code: str) -> CodeOutput:
         """
@@ -374,6 +384,16 @@ class E2BExecutor(RemotePythonExecutor):
         self.installed_packages = self.install_packages(additional_imports)
         self.logger.log("E2B is running", level=LogLevel.INFO)
 
+    def _safe_log(self, message: str, level: LogLevel = LogLevel.INFO) -> None:
+        """Log a message on a best-effort basis, ignoring logger errors during cleanup."""
+        with suppress(Exception):
+            self.logger.log(message, level=level)
+
+    def _safe_log_error(self, message: str) -> None:
+        """Log an error on a best-effort basis, ignoring logger errors during cleanup."""
+        with suppress(Exception):
+            self.logger.log_error(message)
+
     def run_code_raise_errors(self, code: str) -> CodeOutput:
         """
         Execute Python code in the E2B sandbox and return the result.
@@ -440,14 +460,16 @@ class E2BExecutor(RemotePythonExecutor):
 
     def cleanup(self):
         """Clean up the E2B sandbox and resources."""
+        if not hasattr(self, "sandbox"):
+            return
+        self._safe_log("Shutting down sandbox...", level=LogLevel.INFO)
         try:
-            if hasattr(self, "sandbox"):
-                self.logger.log("Shutting down sandbox...", level=LogLevel.INFO)
-                self.sandbox.kill()
-                self.logger.log("Sandbox cleanup completed", level=LogLevel.INFO)
-                del self.sandbox
+            self.sandbox.kill()
         except Exception as e:
-            self.logger.log_error(f"Error during cleanup: {e}")
+            self._safe_log_error(f"Error during cleanup: {e}")
+            return
+        del self.sandbox
+        self._safe_log("Sandbox cleanup completed", level=LogLevel.INFO)
 
 
 def _websocket_send_execute_request(code: str, ws) -> str:
@@ -679,6 +701,16 @@ class DockerExecutor(RemotePythonExecutor):
             self.cleanup()
             raise RuntimeError(f"Failed to initialize Jupyter kernel: {e}") from e
 
+    def _safe_log(self, message: str, level: LogLevel = LogLevel.INFO) -> None:
+        """Log a message on a best-effort basis, ignoring logger errors during cleanup."""
+        with suppress(Exception):
+            self.logger.log(message, level=level)
+
+    def _safe_log_error(self, message: str) -> None:
+        """Log an error on a best-effort basis, ignoring logger errors during cleanup."""
+        with suppress(Exception):
+            self.logger.log_error(message)
+
     def run_code_raise_errors(self, code: str) -> CodeOutput:
         """
         Execute Python code in the Docker container and return the result.
@@ -696,15 +728,17 @@ class DockerExecutor(RemotePythonExecutor):
 
     def cleanup(self):
         """Clean up the Docker container and resources."""
+        if not hasattr(self, "container"):
+            return
+        self._safe_log(f"Stopping and removing container {self.container.short_id}...", level=LogLevel.INFO)
         try:
-            if hasattr(self, "container"):
-                self.logger.log(f"Stopping and removing container {self.container.short_id}...", level=LogLevel.INFO)
-                self.container.stop()
-                self.container.remove()
-                self.logger.log("Container cleanup completed", level=LogLevel.INFO)
-                del self.container
+            self.container.stop()
+            self.container.remove()
         except Exception as e:
-            self.logger.log_error(f"Error during cleanup: {e}")
+            self._safe_log_error(f"Error during cleanup: {e}")
+            return
+        del self.container
+        self._safe_log("Container cleanup completed", level=LogLevel.INFO)
 
     def delete(self):
         """Ensure cleanup on deletion."""
@@ -812,6 +846,16 @@ class ModalExecutor(RemotePythonExecutor):
         kernel_id = _create_kernel_http(f"https://{tunnel.host}/api/kernels?token={token}", logger)
         self.ws_url = f"wss://{tunnel.host}/api/kernels/{kernel_id}/channels?token={token}"
         self.installed_packages = self.install_packages(additional_imports)
+
+    def _safe_log(self, message: str, level: LogLevel = LogLevel.INFO) -> None:
+        """Log a message on a best-effort basis, ignoring logger errors during cleanup."""
+        with suppress(Exception):
+            self.logger.log(message, level=level)
+
+    def _safe_log_error(self, message: str) -> None:
+        """Log an error on a best-effort basis, ignoring logger errors during cleanup."""
+        with suppress(Exception):
+            self.logger.log_error(message)
 
     def run_code_raise_errors(self, code: str) -> CodeOutput:
         """
@@ -963,6 +1007,16 @@ class BlaxelExecutor(RemotePythonExecutor):
         response = create_sandbox.sync(client=client, body=config)
         return SandboxInstance(response)
 
+    def _safe_log(self, message: str, level: LogLevel = LogLevel.INFO) -> None:
+        """Log a message on a best-effort basis, ignoring logger errors during cleanup."""
+        with suppress(Exception):
+            self.logger.log(message, level=level)
+
+    def _safe_log_error(self, message: str) -> None:
+        """Log an error on a best-effort basis, ignoring logger errors during cleanup."""
+        with suppress(Exception):
+            self.logger.log_error(message)
+
     def run_code_raise_errors(self, code: str) -> CodeOutput:
         """
         Execute Python code in the Blaxel sandbox and return the result.
@@ -1048,7 +1102,7 @@ class BlaxelExecutor(RemotePythonExecutor):
         from blaxel.core.client import client
         from blaxel.core.client.api.compute import delete_sandbox
 
-        self.logger.log(f"Requesting sandbox {self.sandbox_name} deletion...", level=LogLevel.INFO)
+        self._safe_log(f"Requesting sandbox {self.sandbox_name} deletion...", level=LogLevel.INFO)
         delete_sandbox.sync(client=client, sandbox_name=self.sandbox_name)
 
     def cleanup(self):
@@ -1056,18 +1110,18 @@ class BlaxelExecutor(RemotePythonExecutor):
         # Prevent double cleanup
         if self._cleaned_up:
             return
-        self.logger.log("Shutting down sandbox...", level=LogLevel.INFO)
+        self._safe_log("Shutting down sandbox...", level=LogLevel.INFO)
         self._cleaned_up = True
         try:
             self._delete_sandbox()
         except Exception as e:
             # Log cleanup errors but don't raise - cleanup should be best-effort
-            self.logger.log(f"Error during cleanup: : {e}", level=LogLevel.INFO)
+            self._safe_log(f"Error during cleanup: : {e}", level=LogLevel.INFO)
         finally:
             # Always clean up local references
             if hasattr(self, "sandbox"):
                 del self.sandbox
-            self.logger.log("Sandbox cleanup completed", level=LogLevel.INFO)
+            self._safe_log("Sandbox cleanup completed", level=LogLevel.INFO)
 
     def delete(self):
         """Ensure cleanup on deletion."""
