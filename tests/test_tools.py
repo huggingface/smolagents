@@ -795,6 +795,43 @@ class TestToolDecorator:
         assert "            multiplier: int = 2," not in forward_source
         assert "            multiplier: int=2," not in forward_source
 
+    def test_tool_decorator_positional_only_parameter(self):
+        """Test that @tool injects self as positional-only when the function has a positional-only parameter."""
+
+        @tool
+        def positional_only_tool(x: int, /, y: int = 1) -> int:
+            """Add two integers.
+
+            Args:
+                x: First integer.
+                y: Second integer.
+            """
+            return x + y
+
+        forward_sig = inspect.signature(positional_only_tool.forward)
+        assert forward_sig.parameters["self"].kind is inspect.Parameter.POSITIONAL_ONLY
+        assert forward_sig.parameters["x"].kind is inspect.Parameter.POSITIONAL_ONLY
+        assert forward_sig.parameters["y"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+        assert positional_only_tool(2, 3) == 5
+        assert positional_only_tool(2, y=3) == 5
+        assert positional_only_tool(2) == 3
+        assert positional_only_tool.forward.__source__.startswith("def forward(self, x: int, /, y: int = 1) -> int:")
+
+        @tool
+        def regular_tool(x: int, y: int = 1) -> int:
+            """Add two integers.
+
+            Args:
+                x: First integer.
+                y: Second integer.
+            """
+            return x + y
+
+        regular_forward_sig = inspect.signature(regular_tool.forward)
+        assert regular_forward_sig.parameters["self"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+        assert str(regular_forward_sig) == "(self, x: int, y: int = 1) -> int"
+        assert regular_tool(2, 3) == 5
+
 
 class TestToolFromSpace:
     SPACE_API = {
