@@ -351,7 +351,7 @@ def get_clean_message_list(
 
     def _message_content_as_text(content: str | list[dict[str, Any]] | None) -> str:
         if isinstance(content, list):
-            return content[0]["text"]
+            return "\n".join(element["text"] for element in content if element.get("type") == "text")
         return content or ""
 
     def _message_content_as_blocks(content: str | list[dict[str, Any]] | None) -> list[dict[str, Any]]:
