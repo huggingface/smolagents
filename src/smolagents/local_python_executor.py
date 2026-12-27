@@ -680,13 +680,6 @@ def evaluate_augassign(
     def get_current_value(target: ast.AST) -> Any:
         if isinstance(target, ast.Name):
             return state.get(target.id, 0)
-        elif isinstance(target, ast.Subscript):
-            obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
-            key = evaluate_ast(target.slice, state, static_tools, custom_tools, authorized_imports)
-            return obj[key]
-        elif isinstance(target, ast.Attribute):
-            obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
-            return getattr(obj, target.attr)
         elif isinstance(target, ast.Tuple):
             return tuple(get_current_value(elt) for elt in target.elts)
         elif isinstance(target, ast.List):
@@ -694,7 +687,22 @@ def evaluate_augassign(
         else:
             raise InterpreterError("AugAssign not supported for {type(target)} targets.")
 
-    current_value = get_current_value(expression.target)
+    target = expression.target
+    # Subscript and attribute targets are evaluated once and the same object and
+    # key are reused for the read and the write, as CPython does. Evaluating them
+    # twice would run side effects twice and read from one place while writing to
+    # another (e.g. totals[queue.pop(0)] += 5 pops two items).
+    target_object = None
+    target_key = None
+    if isinstance(target, ast.Subscript):
+        target_object = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
+        target_key = evaluate_ast(target.slice, state, static_tools, custom_tools, authorized_imports)
+        current_value = target_object[target_key]
+    elif isinstance(target, ast.Attribute):
+        target_object = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
+        current_value = getattr(target_object, target.attr)
+    else:
+        current_value = get_current_value(target)
     value_to_add = evaluate_ast(expression.value, state, static_tools, custom_tools, authorized_imports)
 
     if isinstance(expression.op, ast.Add):
@@ -729,15 +737,14 @@ def evaluate_augassign(
     else:
         raise InterpreterError(f"Operation {type(expression.op).__name__} is not supported.")
 
-    # Update the state: current_value has been updated in-place
-    set_value(
-        expression.target,
-        current_value,
-        state,
-        static_tools,
-        custom_tools,
-        authorized_imports,
-    )
+    # Update the target with the updated value, reusing the object and key
+    # evaluated above.
+    if isinstance(target, ast.Subscript):
+        target_object[target_key] = current_value
+    elif isinstance(target, ast.Attribute):
+        setattr(target_object, target.attr, current_value)
+    else:
+        set_value(target, current_value, state, static_tools, custom_tools, authorized_imports)
 
     return current_value
 
