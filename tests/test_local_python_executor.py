@@ -570,6 +570,52 @@ simple_set = {
         result, _ = evaluate_python_code(code, {}, state={})
         assert result == {(1, "a"), (1, "b"), (2, "a"), (2, "b")}
 
+    @pytest.mark.parametrize(
+        "code",
+        [
+            # gh-3520: a name bound by a later `for` clause is local to the comprehension and keeps its binding
+            # across iterations, instead of resolving to an enclosing variable.
+            "b = True\nresult = {x: x for x in [1, 2] if x == 1 or b for b in [False]}",
+            "b = True\nresult = [x for x in [1, 2] if x == 1 or b for b in [False]]",
+            "b = True\nresult = {x for x in [1, 2] if x == 1 or b for b in [False]}",
+            "b = True\nresult = list(x for x in [1, 2] if x == 1 or b for b in [False])",
+            # gh-3546: several `for` clauses in a generator expression are nested loops.
+            "result = list(0 for x in [1, 2] for y in [10, 20, 30])",
+            "result = list((x, y) for x in [1, 2] if x > 1 for y in [10, 20] if y < 20)",
+            "result = list(y for x in [[1, 2], [3]] for y in x)",
+            "result = list((x, y) for x in [] for y in [1])",
+            "result = list((x, y) for x in [1] for y in [])",
+            "result = sum(1 for region in ['eu', 'us'] for model in ['a', 'b', 'c'])",
+            # The outermost iterable is evaluated in the enclosing scope.
+            "x = [1, 2]\nresult = [x for x in x]",
+            "x = 3\nresult = [x for x in range(x)]",
+            "result = [[(i, j) for j in range(i)] for i in range(3)]",
+        ],
+    )
+    def test_comprehension_scoping_matches_python(self, code):
+        expected = {}
+        exec(code, {}, expected)
+        result, _ = evaluate_python_code(code, {"list": list, "range": range, "sum": sum}, state={})
+        assert result == expected["result"]
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "b = True\n{x: x for x in [2] if x == 1 or b for b in [False]}",
+            "b = True\n[x for x in [2] if x == 1 or b for b in [False]]",
+            "b = True\nlist(x for x in [2] if x == 1 or b for b in [False])",
+        ],
+    )
+    def test_comprehension_name_used_before_its_for_clause(self, code):
+        # Python raises UnboundLocalError: the enclosing `b` is not visible inside the comprehension.
+        with pytest.raises(InterpreterError, match="The variable `b` is not defined"):
+            evaluate_python_code(code, {"list": list}, state={})
+
+    def test_comprehension_does_not_leak_loop_variable(self):
+        state = {"x": "outer"}
+        evaluate_python_code("[x for x in [1, 2]]", {}, state=state)
+        assert state["x"] == "outer"
+
     def test_generatorexp(self):
         code = "x = (i for i in range(3))"
         result, _ = evaluate_python_code(code, {"range": range}, state={})

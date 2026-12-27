@@ -1116,6 +1116,16 @@ def evaluate_for(
     return result
 
 
+def _comprehension_local_names(comprehensions: list[ast.comprehension]) -> set[str]:
+    """Names bound by the `for` targets of a comprehension, which are local to the comprehension."""
+    return {
+        node.id
+        for comprehension in comprehensions
+        for node in ast.walk(comprehension.target)
+        if isinstance(node, ast.Name)
+    }
+
+
 def _evaluate_comprehensions(
     comprehensions: list[ast.comprehension],
     evaluate_element: Callable[[dict[str, Any]], Any],
@@ -1123,9 +1133,15 @@ def _evaluate_comprehensions(
     static_tools: dict[str, Callable],
     custom_tools: dict[str, Callable],
     authorized_imports: list[str],
+    first_iter: Any = None,
 ) -> Generator[Any, None, None]:
     """
-    Recursively evaluate nested comprehensions and yields elements.
+    Evaluate the clauses of a comprehension and yield its elements.
+
+    As in Python, the comprehension runs in a scope of its own: the names bound by its `for` targets are local to it,
+    so they do not see a variable of the same name in the enclosing scope, and a binding made by one iteration of a
+    clause is still visible to the following iterations. Only the outermost iterable is evaluated in the enclosing
+    scope. The clauses are evaluated in source order: each `for` clause, then its `if` filters, then the next clause.
 
     Args:
         comprehensions (`list[ast.comprehension]`): Comprehensions to evaluate.
@@ -1134,29 +1150,39 @@ def _evaluate_comprehensions(
         static_tools (`dict[str, Callable]`): Static tools.
         custom_tools (`dict[str, Callable]`): Custom tools.
         authorized_imports (`list[str]`): Authorized imports.
+        first_iter (`Any`, *optional*): The outermost iterable, if it was already evaluated.
 
     Yields:
         `Any`: Individual elements produced by the comprehension
     """
-    # Base case: no more comprehensions
-    if not comprehensions:
-        yield evaluate_element(state)
-        return
-    # Evaluate first comprehension
-    comprehension = comprehensions[0]
-    iter_value = evaluate_ast(comprehension.iter, state, static_tools, custom_tools, authorized_imports)
-    for value in iter_value:
-        new_state = state.copy()
-        set_value(comprehension.target, value, new_state, static_tools, custom_tools, authorized_imports)
-        # Check all filter conditions
-        if all(
-            evaluate_ast(if_clause, new_state, static_tools, custom_tools, authorized_imports)
-            for if_clause in comprehension.ifs
-        ):
-            # Recurse with remaining comprehensions
-            yield from _evaluate_comprehensions(
-                comprehensions[1:], evaluate_element, new_state, static_tools, custom_tools, authorized_imports
-            )
+    if first_iter is None:
+        first_iter = evaluate_ast(comprehensions[0].iter, state, static_tools, custom_tools, authorized_imports)
+    comprehension_state = state.copy()
+    for name in _comprehension_local_names(comprehensions):
+        comprehension_state.pop(name, None)
+
+    def evaluate_clauses(index: int, iter_value: Any) -> Generator[Any, None, None]:
+        comprehension = comprehensions[index]
+        for value in iter_value:
+            set_value(comprehension.target, value, comprehension_state, static_tools, custom_tools, authorized_imports)
+            if not all(
+                evaluate_ast(if_clause, comprehension_state, static_tools, custom_tools, authorized_imports)
+                for if_clause in comprehension.ifs
+            ):
+                continue
+            if index + 1 == len(comprehensions):
+                yield evaluate_element(comprehension_state)
+            else:
+                next_iter = evaluate_ast(
+                    comprehensions[index + 1].iter,
+                    comprehension_state,
+                    static_tools,
+                    custom_tools,
+                    authorized_imports,
+                )
+                yield from evaluate_clauses(index + 1, next_iter)
+
+    yield from evaluate_clauses(0, first_iter)
 
 
 def evaluate_listcomp(
@@ -1412,32 +1438,17 @@ def evaluate_generatorexp(
     custom_tools: dict[str, Callable],
     authorized_imports: list[str],
 ) -> Generator[Any]:
-    def generator():
-        for gen in genexp.generators:
-            iter_value = evaluate_ast(gen.iter, state, static_tools, custom_tools, authorized_imports)
-            for value in iter_value:
-                new_state = state.copy()
-                set_value(
-                    gen.target,
-                    value,
-                    new_state,
-                    static_tools,
-                    custom_tools,
-                    authorized_imports,
-                )
-                if all(
-                    evaluate_ast(if_clause, new_state, static_tools, custom_tools, authorized_imports)
-                    for if_clause in gen.ifs
-                ):
-                    yield evaluate_ast(
-                        genexp.elt,
-                        new_state,
-                        static_tools,
-                        custom_tools,
-                        authorized_imports,
-                    )
-
-    return generator()
+    # As in Python, the outermost iterable is evaluated when the generator is created, the rest lazily.
+    first_iter = iter(evaluate_ast(genexp.generators[0].iter, state, static_tools, custom_tools, authorized_imports))
+    return _evaluate_comprehensions(
+        genexp.generators,
+        lambda comp_state: evaluate_ast(genexp.elt, comp_state, static_tools, custom_tools, authorized_imports),
+        state,
+        static_tools,
+        custom_tools,
+        authorized_imports,
+        first_iter=first_iter,
+    )
 
 
 def evaluate_delete(
