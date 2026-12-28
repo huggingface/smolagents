@@ -67,6 +67,7 @@ def get_imports(code: str) -> list[str]:
 
     Returns:
         `list[str]`: List of all packages required to use the input code.
+            Returns an empty list if the input cannot be parsed as valid Python.
     """
     code = textwrap.dedent(code).strip()
     try:
