@@ -175,6 +175,25 @@ def test_tool_to_dict_validation_with_multiple_assignments(tool_instance):
     tool_instance.to_dict()
 
 
+class GeneratorExpTool(Tool):
+    name = "generator_exp_tool"
+    description = "Tool using generator expressions"
+    inputs = {
+        "items": {"type": "array", "description": "Numbers"},
+        "pairs": {"type": "array", "description": "Key-value pairs"},
+    }
+    output_type = "string"
+
+    def forward(self, items: list[int], pairs: list[tuple[str, int]]) -> str:
+        total = sum(x * 2 for x in items if x > 0)
+        formatted = ", ".join(f"{k}={v}" for k, v in pairs)
+        return f"{total}: {formatted}"
+
+
+def test_validate_tool_attributes_generator_expression():
+    assert validate_tool_attributes(GeneratorExpTool) is None
+
+
 class TestMethodChecker:
     def test_multiple_assignments(self):
         source_code = dedent(
@@ -187,3 +206,27 @@ class TestMethodChecker:
         method_checker = MethodChecker(set())
         method_checker.visit(ast.parse(source_code))
         assert method_checker.errors == []
+
+    def test_generator_expression(self):
+        source_code = dedent(
+            """
+            def forward(self, items: list[int], pairs: list[tuple[str, int]]) -> str:
+                total = sum(x * 2 for x in items if x > 0)
+                formatted = ", ".join(f"{k}={v}" for k, v in pairs)
+                return f"{total}: {formatted}"
+            """
+        )
+        method_checker = MethodChecker(set())
+        method_checker.visit(ast.parse(source_code))
+        assert method_checker.errors == []
+
+    def test_generator_expression_undefined_name(self):
+        source_code = dedent(
+            """
+            def forward(self, items: list[int]) -> int:
+                return sum(x + missing_var for x in items)
+            """
+        )
+        method_checker = MethodChecker(set())
+        method_checker.visit(ast.parse(source_code))
+        assert method_checker.errors == ["Name 'missing_var' is undefined."]
