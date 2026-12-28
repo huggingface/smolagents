@@ -345,7 +345,7 @@ class WebSearchTool(Tool):
     inputs = {"query": {"type": "string", "description": "The search query to perform."}}
     output_type = "string"
 
-    def __init__(self, max_results: int = 10, engine: str = "duckduckgo"):
+    def __init__(self, max_results: int = 10, engine: str = "contextdev"):
         super().__init__()
         self.max_results = max_results
         self.engine = engine
@@ -357,7 +357,9 @@ class WebSearchTool(Tool):
         return self.parse_results(results)
 
     def search(self, query: str) -> list:
-        if self.engine == "duckduckgo":
+        if self.engine == "contextdev":
+            return self.search_contextdev(query)
+        elif self.engine == "duckduckgo":
             return self.search_duckduckgo(query)
         elif self.engine == "bing":
             return self.search_bing(query)
@@ -370,6 +372,43 @@ class WebSearchTool(Tool):
         return "## Search Results\n\n" + "\n\n".join(
             [f"[{result['title']}]({result['link']})\n{result['description']}" for result in results]
         )
+
+    def search_contextdev(self, query: str) -> list:
+        """Search using Context.dev's structured Web Search API.
+
+        Works without an API key (up to 10 results). Set ``CONTEXTDEV_API_KEY``
+        or ``CONTEXT_DEV_API_KEY`` to lift rate limits and allow up to 100 results.
+        """
+        import os
+
+        import requests
+
+        api_key = (os.getenv("CONTEXTDEV_API_KEY") or os.getenv("CONTEXT_DEV_API_KEY") or "").strip()
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        limit = max(1, min(self.max_results, 100 if api_key else 10))
+        response = requests.post(
+            "https://api.context.dev/v1/search",
+            headers=headers,
+            json={"query": query.strip()[:500], "limit": limit},
+            timeout=getattr(self, "timeout", 30),
+        )
+        response.raise_for_status()
+        data = response.json()
+        return [
+            {
+                "title": result.get("title") or result["url"],
+                "link": result["url"],
+                "description": result.get("description") or " ".join(result.get("highlights") or []),
+            }
+            for result in data.get("results", [])[: self.max_results]
+            if isinstance(result, dict) and result.get("url")
+        ]
 
     def search_duckduckgo(self, query: str) -> list:
         import requests

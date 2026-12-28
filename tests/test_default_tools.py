@@ -135,6 +135,73 @@ class TestSpeechToTextTool:
         assert tool.model_class == WhisperForConditionalGeneration
 
 
+class TestWebSearchToolContextDev:
+    """Tests for the default Context.dev engine in WebSearchTool."""
+
+    def test_contextdev_is_default_and_works_keyless(self):
+        mock_response_data = {
+            "results": [
+                {
+                    "title": "Context.dev Docs",
+                    "url": "https://docs.context.dev/keyless",
+                    "description": "Search the web without an API key.",
+                },
+                {
+                    "title": "Fallback Highlights",
+                    "url": "https://example.com/hl",
+                    "highlights": ["First part.", "Second part."],
+                },
+            ]
+        }
+        tool = WebSearchTool(max_results=5)
+        assert tool.engine == "contextdev"
+        with patch.dict("os.environ", {}, clear=True):
+            with patch("requests.post") as mock_post:
+                mock_post.return_value.json.return_value = mock_response_data
+                mock_post.return_value.raise_for_status = lambda: None
+                result = tool("test query")
+
+        assert "## Search Results" in result
+        assert "[Context.dev Docs](https://docs.context.dev/keyless)" in result
+        assert "Search the web without an API key." in result
+        assert "[Fallback Highlights](https://example.com/hl)" in result
+        assert "First part. Second part." in result
+        call_kwargs = mock_post.call_args.kwargs
+        assert "Authorization" not in call_kwargs["headers"]
+        assert call_kwargs["json"] == {"query": "test query", "limit": 5}
+
+    def test_contextdev_uses_api_key_when_set(self):
+        mock_response_data = {
+            "results": [
+                {
+                    "title": "Keyed Result",
+                    "url": "https://example.com/keyed",
+                    "description": "Higher limits.",
+                }
+            ]
+        }
+        tool = WebSearchTool(engine="contextdev", max_results=20)
+        with patch.dict("os.environ", {"CONTEXTDEV_API_KEY": "ctx-key"}):
+            with patch("requests.post") as mock_post:
+                mock_post.return_value.json.return_value = mock_response_data
+                mock_post.return_value.raise_for_status = lambda: None
+                result = tool("test query")
+
+        assert "[Keyed Result](https://example.com/keyed)" in result
+        call_kwargs = mock_post.call_args.kwargs
+        assert call_kwargs["headers"]["Authorization"] == "Bearer ctx-key"
+        assert call_kwargs["json"]["limit"] == 20
+
+    def test_contextdev_no_results(self):
+        tool = WebSearchTool(engine="contextdev")
+        with patch.dict("os.environ", {}, clear=True):
+            with patch("requests.post") as mock_post:
+                mock_post.return_value.json.return_value = {"results": []}
+                mock_post.return_value.raise_for_status = lambda: None
+                with pytest.raises(Exception, match="No results found"):
+                    tool("obscure query")
+
+
 class TestWebSearchToolExa:
     """Tests for the Exa engine in WebSearchTool."""
 
