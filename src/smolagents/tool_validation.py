@@ -35,9 +35,19 @@ class MethodChecker(ast.NodeVisitor):
         if node.vararg:
             self.arg_names.add(node.vararg.arg)
 
+    def _register_target(self, target):
+        """Recursively collect bound names from assignment, loop, and with targets."""
+        if isinstance(target, ast.Name):
+            self.assigned_names.add(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                self._register_target(elt)
+        elif isinstance(target, ast.Starred):
+            self._register_target(target.value)
+
     def visit_Import(self, node):
         for name in node.names:
-            actual_name = name.asname or name.name
+            actual_name = name.asname or name.name.split(".")[0]
             self.imports[actual_name] = name.name
 
     def visit_ImportFrom(self, node):
@@ -48,20 +58,26 @@ class MethodChecker(ast.NodeVisitor):
 
     def visit_Assign(self, node):
         for target in node.targets:
-            if isinstance(target, ast.Name):
-                self.assigned_names.add(target.id)
-            elif isinstance(target, (ast.Tuple, ast.List)):
-                for elt in target.elts:
-                    if isinstance(elt, ast.Name):
-                        self.assigned_names.add(elt.id)
+            self._register_target(target)
         self.visit(node.value)
+
+    def visit_NamedExpr(self, node):
+        """Track walrus operator targets (the 'n' in '(n := expr)')."""
+        self.visit(node.value)
+        self._register_target(node.target)
 
     def visit_With(self, node):
         """Track aliases in 'with' statements (the 'y' in 'with X as y')"""
         for item in node.items:
             if item.optional_vars:  # This is the 'y' in 'with X as y'
-                if isinstance(item.optional_vars, ast.Name):
-                    self.assigned_names.add(item.optional_vars.id)
+                self._register_target(item.optional_vars)
+        self.generic_visit(node)
+
+    def visit_AsyncWith(self, node):
+        """Track aliases in 'async with' statements."""
+        for item in node.items:
+            if item.optional_vars:
+                self._register_target(item.optional_vars)
         self.generic_visit(node)
 
     def visit_ExceptHandler(self, node):
@@ -78,24 +94,35 @@ class MethodChecker(ast.NodeVisitor):
             self.visit(node.value)
 
     def visit_For(self, node):
-        target = node.target
-        if isinstance(target, ast.Name):
-            self.assigned_names.add(target.id)
-        elif isinstance(target, ast.Tuple):
-            for elt in target.elts:
-                if isinstance(elt, ast.Name):
-                    self.assigned_names.add(elt.id)
+        self._register_target(node.target)
+        self.generic_visit(node)
+
+    def visit_AsyncFor(self, node):
+        self._register_target(node.target)
+        self.generic_visit(node)
+
+    def visit_MatchAs(self, node):
+        """Track capture names in match/case patterns."""
+        if node.name:
+            self.assigned_names.add(node.name)
+        self.generic_visit(node)
+
+    def visit_MatchStar(self, node):
+        """Track starred capture names in match/case sequence patterns."""
+        if node.name:
+            self.assigned_names.add(node.name)
+        self.generic_visit(node)
+
+    def visit_MatchMapping(self, node):
+        """Track **rest capture names in match/case mapping patterns."""
+        if node.rest:
+            self.assigned_names.add(node.rest)
         self.generic_visit(node)
 
     def _handle_comprehension_generators(self, generators):
         """Helper method to handle generators in all types of comprehensions"""
         for generator in generators:
-            if isinstance(generator.target, ast.Name):
-                self.assigned_names.add(generator.target.id)
-            elif isinstance(generator.target, ast.Tuple):
-                for elt in generator.target.elts:
-                    if isinstance(elt, ast.Name):
-                        self.assigned_names.add(elt.id)
+            self._register_target(generator.target)
 
     def visit_ListComp(self, node):
         """Track variables in list comprehensions"""
@@ -109,6 +136,11 @@ class MethodChecker(ast.NodeVisitor):
 
     def visit_SetComp(self, node):
         """Track variables in set comprehensions"""
+        self._handle_comprehension_generators(node.generators)
+        self.generic_visit(node)
+
+    def visit_GeneratorExp(self, node):
+        """Track variables in generator expressions"""
         self._handle_comprehension_generators(node.generators)
         self.generic_visit(node)
 

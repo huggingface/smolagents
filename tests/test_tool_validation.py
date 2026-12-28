@@ -187,3 +187,82 @@ class TestMethodChecker:
         method_checker = MethodChecker(set())
         method_checker.visit(ast.parse(source_code))
         assert method_checker.errors == []
+
+    @pytest.mark.parametrize(
+        "source_code",
+        [
+            dedent(
+                """
+                def forward(self, x):
+                    import os.path
+                    return os.path.join(x, "a")
+                """
+            ),
+            dedent(
+                """
+                def forward(self, x):
+                    if (n := len(x)) > 0:
+                        return str(n)
+                    return ""
+                """
+            ),
+            dedent(
+                """
+                def forward(self, items):
+                    for i, (k, v) in enumerate(items):
+                        pass
+                    return k
+                """
+            ),
+            dedent(
+                """
+                def forward(self, x):
+                    first, *rest = x
+                    return rest
+                """
+            ),
+            dedent(
+                """
+                def forward(self, x):
+                    match x:
+                        case [a, *b]:
+                            return (a, b)
+                        case {"k": v, **extra}:
+                            return (v, extra)
+                    return None
+                """
+            ),
+            dedent(
+                """
+                async def forward(self, stream):
+                    async for chunk in stream:
+                        pass
+                    return chunk
+                """
+            ),
+            dedent(
+                """
+                def forward(self, items):
+                    return sum(v for _, (k, v) in items if k)
+                """
+            ),
+        ],
+    )
+    def test_valid_binding_forms(self, source_code):
+        method_checker = MethodChecker(set())
+        method_checker.visit(ast.parse(source_code))
+        assert method_checker.errors == []
+
+    def test_walrus_undefined_rhs_still_flagged(self):
+        source_code = dedent(
+            """
+            def forward(self):
+                if (n := missing_var) > 0:
+                    return n
+                return 0
+            """
+        )
+        method_checker = MethodChecker(set())
+        method_checker.visit(ast.parse(source_code))
+        assert "Name 'missing_var' is undefined." in method_checker.errors
+
