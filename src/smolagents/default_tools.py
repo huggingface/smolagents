@@ -380,6 +380,11 @@ class WebSearchTool(Tool):
             headers={"User-Agent": "Mozilla/5.0"},
         )
         response.raise_for_status()
+        if response.status_code != 200 or 'id="challenge-form"' in response.text or "anomaly.js" in response.text:
+            raise RuntimeError(
+                f"DuckDuckGo returned a bot challenge (HTTP {response.status_code}) instead of search results; "
+                "retry later or use another search engine."
+            )
         parser = self._create_duckduckgo_parser()
         parser.feed(response.text)
         return parser.results
