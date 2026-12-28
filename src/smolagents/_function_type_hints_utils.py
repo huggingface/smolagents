@@ -79,9 +79,9 @@ def get_imports(code: str) -> list[str]:
     def visit(node: ast.AST, in_try_block: bool = False, in_flash_attn_block: bool = False) -> None:
         if isinstance(node, try_nodes):
             in_guarded_try = in_try_block or bool(node.handlers)
-            for child in node.body + node.handlers + node.orelse:
+            for child in node.body:
                 visit(child, in_try_block=in_guarded_try, in_flash_attn_block=in_flash_attn_block)
-            for child in node.finalbody:
+            for child in node.handlers + node.orelse + node.finalbody:
                 visit(child, in_try_block=in_try_block, in_flash_attn_block=in_flash_attn_block)
             return
 

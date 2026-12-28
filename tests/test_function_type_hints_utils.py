@@ -527,6 +527,53 @@ class TestGetCode:
         """,
                 ["pandas"],
             ),
+            # Try/except fallback import (except branch is not guarded by this try)
+            (
+                """
+        try:
+            import ujson
+        except ImportError:
+            import simplejson
+        """,
+                ["simplejson"],
+            ),
+            # Try/except/else block (else branch is not guarded by this try)
+            (
+                """
+        try:
+            import optional_package
+        except ImportError:
+            pass
+        else:
+            import numpy
+        """,
+                ["numpy"],
+            ),
+            # Nested try/except inside outer try/except (outer guard still applies)
+            (
+                """
+        try:
+            try:
+                import optional_a
+            except ImportError:
+                import optional_b
+        except ImportError:
+            pass
+        """,
+                [],
+            ),
+            # Multiple except branches with fallback imports
+            (
+                """
+        try:
+            import optional_package
+        except ImportError:
+            import simplejson
+        except RuntimeError:
+            import pandas
+        """,
+                ["simplejson", "pandas"],
+            ),
             # Nested try/finally inside outer try/except (outer guard still applies)
             (
                 """
