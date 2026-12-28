@@ -516,6 +516,17 @@ class Model:
     def supports_stop_parameter(self) -> bool:
         return supports_stop_parameter(self.model_id or "")
 
+    @property
+    def supports_required_tool_choice(self) -> bool:
+        """Return False for Claude models that reject forced tool_choice='required'."""
+        return not bool(
+            re.search(
+                r"claude[-_.]?(?:(?:opus|sonnet|haiku)[-_.]?5|fable|mythos)",
+                self.model_id or "",
+                re.IGNORECASE,
+            )
+        )
+
     def _prepare_completion_kwargs(
         self,
         messages: list[ChatMessage | dict],
@@ -556,7 +567,10 @@ class Model:
         if tools_to_call_from:
             completion_kwargs["tools"] = [get_tool_json_schema(tool) for tool in tools_to_call_from]
             if tool_choice is not None:
-                completion_kwargs["tool_choice"] = tool_choice
+                if tool_choice == "required" and not self.supports_required_tool_choice:
+                    completion_kwargs["tool_choice"] = "auto"
+                else:
+                    completion_kwargs["tool_choice"] = tool_choice
         # Override with passed-in kwargs
         completion_kwargs.update(kwargs)
         # Override with self.kwargs
