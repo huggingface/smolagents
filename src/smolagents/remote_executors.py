@@ -14,6 +14,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import atexit
 import base64
 import inspect
 import json
@@ -653,6 +654,7 @@ class DockerExecutor(RemotePythonExecutor):
             container_kwargs["environment"] = env
 
             self.container = self.client.containers.run(self.image_name, **container_kwargs)
+            atexit.register(self.cleanup)
 
             retries = 0
             while self.container.status != "running" and retries < 5:
@@ -675,9 +677,11 @@ class DockerExecutor(RemotePythonExecutor):
                 f"Container {self.container.short_id} is running with kernel {self.kernel_id}", level=LogLevel.INFO
             )
 
-        except Exception as e:
+        except BaseException as e:
             self.cleanup()
-            raise RuntimeError(f"Failed to initialize Jupyter kernel: {e}") from e
+            if isinstance(e, Exception):
+                raise RuntimeError(f"Failed to initialize Jupyter kernel: {e}") from e
+            raise
 
     def run_code_raise_errors(self, code: str) -> CodeOutput:
         """
@@ -696,6 +700,7 @@ class DockerExecutor(RemotePythonExecutor):
 
     def cleanup(self):
         """Clean up the Docker container and resources."""
+        atexit.unregister(self.cleanup)
         try:
             if hasattr(self, "container"):
                 self.logger.log(f"Stopping and removing container {self.container.short_id}...", level=LogLevel.INFO)
