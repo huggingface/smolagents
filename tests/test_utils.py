@@ -143,6 +143,56 @@ import numpy as np
         result = parse_code_blobs(test_input, ("<code>", "</code>"))
         assert result == "Foo\n\ncode_a\n\ncode_b"
 
+    def test_parse_code_blobs_with_native_tool_call(self):
+        # Some models emit their native tool call format instead of a code block, see issue #3633.
+        # Tags are wrapped in U+FF5C FULLWIDTH VERTICAL LINE, written "\uff5c" here.
+        dsml = "\uff5cDSML\uff5c"
+        output = (
+            f"Thoughts: I will query the database.\n"
+            f"<{dsml} calls>\n"
+            f'<{dsml} invoke name="sql_query">\n'
+            f'<{dsml} parameter name="sql" string="true">SELECT * FROM users</{dsml} parameter>\n'
+            f'<{dsml} parameter name="limit">10</{dsml} parameter>\n'
+            f'<{dsml} parameter name="verbose">true</{dsml} parameter>\n'
+            f"</{dsml} invoke>\n"
+            f"</{dsml} calls>"
+        )
+        assert parse_code_blobs(output, ("<code>", "</code>")) == (
+            "sql_query(sql='SELECT * FROM users', limit=10, verbose=True)"
+        )
+
+        # A native `final_answer` call is converted the same way
+        output = (
+            f'<{dsml} invoke name="final_answer">\n'
+            f'<{dsml} parameter name="answer" string="true">Paris is the capital.</{dsml} parameter>\n'
+            f"</{dsml} invoke>"
+        )
+        assert parse_code_blobs(output, ("<code>", "</code>")) == "final_answer(answer='Paris is the capital.')"
+
+    def test_parse_code_blobs_with_malformed_native_tool_call(self):
+        dsml = "\uff5cDSML\uff5c"
+        # Unterminated tags: no code block and no complete tool call to convert
+        with pytest.raises(ValueError):
+            parse_code_blobs(f'<{dsml} invoke name="sql_query">\n<{dsml} parameter name="sql"', ("<code>", "</code>"))
+
+        # Parameter value that is neither a string literal nor a valid Python literal
+        with pytest.raises(ValueError):
+            parse_code_blobs(
+                f'<{dsml} invoke name="sql_query">\n'
+                f'<{dsml} parameter name="limit">ten rows</{dsml} parameter>\n'
+                f"</{dsml} invoke>",
+                ("<code>", "</code>"),
+            )
+
+        # Tool name that is not a valid Python identifier
+        with pytest.raises(ValueError):
+            parse_code_blobs(
+                f'<{dsml} invoke name="sql query">\n'
+                f'<{dsml} parameter name="sql" string="true">SELECT 1</{dsml} parameter>\n'
+                f"</{dsml} invoke>",
+                ("<code>", "</code>"),
+            )
+
 
 @pytest.fixture(scope="function")
 def ipython_shell():

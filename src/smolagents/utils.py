@@ -195,10 +195,79 @@ def extract_code_from_text(text: str, code_block_tags: tuple[str, str]) -> str |
     return None
 
 
+# Some models (e.g. DeepSeek) sometimes emit their native tool call format in the content instead of a code block.
+# Their tags are wrapped in U+FF5C FULLWIDTH VERTICAL LINE, and a call reads like
+#   <|DSML| invoke name="get_weather"><|DSML| parameter name="city" string="true">Paris</|DSML| parameter></|DSML| invoke>
+# where "|" stands for U+FF5C.
+_DSML_TAG_PREFIX = "\uff5cDSML\uff5c"
+_DSML_INVOKE_PATTERN = re.compile(
+    rf"<{_DSML_TAG_PREFIX}\s*invoke\s+name=\"(?P<tool_name>[^\"]+)\"\s*>(?P<parameters>.*?)</{_DSML_TAG_PREFIX}\s*invoke>",
+    re.DOTALL,
+)
+_DSML_PARAMETER_PATTERN = re.compile(
+    rf"<{_DSML_TAG_PREFIX}\s*parameter\s+name=\"(?P<parameter_name>[^\"]+)\"(?P<attributes>[^>]*)>"
+    rf"(?P<value>.*?)</{_DSML_TAG_PREFIX}\s*parameter>",
+    re.DOTALL,
+)
+_DSML_STRING_ATTRIBUTE_PATTERN = re.compile(r"string=\"(?P<is_string>true|false)\"")
+
+
+def _native_tool_call_argument_to_code(value: str) -> str | None:
+    """Return the code for a native tool call argument value, or `None` if it cannot be parsed safely."""
+    try:
+        ast.literal_eval(value)
+        return value
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        pass
+    try:
+        json_value = json.loads(value)
+    except json.JSONDecodeError:
+        return None
+    # Only JSON booleans and null are used, as the other JSON values are also valid python literals
+    return repr(json_value) if isinstance(json_value, (bool, type(None))) else None
+
+
+def _convert_native_tool_call_to_code(text: str) -> str | None:
+    """Convert a native tool call serialized in the text (e.g. DeepSeek's DSML format) to the equivalent code.
+
+    Returns `None` when the text contains no such tool call, or when the call cannot be converted safely.
+    """
+    tool_calls = list(_DSML_INVOKE_PATTERN.finditer(text))
+    if not tool_calls:
+        return None
+    code_blobs = []
+    for tool_call in tool_calls:
+        tool_name = tool_call.group("tool_name")
+        if not is_valid_name(tool_name):
+            return None
+        arguments = []
+        for parameter in _DSML_PARAMETER_PATTERN.finditer(tool_call.group("parameters")):
+            parameter_name = parameter.group("parameter_name")
+            if not is_valid_name(parameter_name):
+                return None
+            value = parameter.group("value").strip()
+            string_attribute = _DSML_STRING_ATTRIBUTE_PATTERN.search(parameter.group("attributes"))
+            if string_attribute is not None and string_attribute.group("is_string") == "true":
+                arguments.append(f"{parameter_name}={value!r}")
+                continue
+            argument_code = _native_tool_call_argument_to_code(value)
+            if argument_code is None:
+                return None
+            arguments.append(f"{parameter_name}={argument_code}")
+        code_blobs.append(f"{tool_name}({', '.join(arguments)})")
+    code_blob = "\n".join(code_blobs)
+    try:
+        ast.parse(code_blob)
+    except SyntaxError:
+        return None
+    return code_blob
+
+
 def parse_code_blobs(text: str, code_block_tags: tuple[str, str]) -> str:
     """Extract code blocs from the LLM's output.
 
     If a valid code block is passed, it returns it directly.
+    If the model emitted a native tool call instead (e.g. DeepSeek's DSML format), it is converted to code.
 
     Args:
         text (`str`): LLM's output text to parse.
@@ -220,6 +289,11 @@ def parse_code_blobs(text: str, code_block_tags: tuple[str, str]) -> str:
         return text
     except SyntaxError:
         pass
+
+    # Maybe the LLM outputted a native tool call instead of code
+    native_tool_call_code = _convert_native_tool_call_to_code(text)
+    if native_tool_call_code is not None:
+        return native_tool_call_code
 
     if "final" in text and "answer" in text:
         raise ValueError(
