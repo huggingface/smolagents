@@ -175,6 +175,23 @@ def test_tool_to_dict_validation_with_multiple_assignments(tool_instance):
     tool_instance.to_dict()
 
 
+class GeneratorExpressionTool(Tool):
+    name = "generator_expression_tool"
+    description = "Tool with generator expressions"
+    inputs = {"items": {"type": "array", "description": "Numbers"}}
+    output_type = "integer"
+
+    def forward(self, items: list[int]) -> int:
+        doubled = sum(x * 2 for x in items)
+        indexed = sum(i + v for i, v in enumerate(items))
+        return doubled + indexed
+
+
+def test_validate_tool_attributes_generator_expression():
+    assert validate_tool_attributes(GeneratorExpressionTool) is None
+    GeneratorExpressionTool().to_dict()
+
+
 class TestMethodChecker:
     def test_multiple_assignments(self):
         source_code = dedent(
@@ -187,3 +204,42 @@ class TestMethodChecker:
         method_checker = MethodChecker(set())
         method_checker.visit(ast.parse(source_code))
         assert method_checker.errors == []
+
+    @pytest.mark.parametrize(
+        "source_code",
+        [
+            dedent(
+                """
+                def forward(self, items: list[int]) -> int:
+                    return sum(x * 2 for x in items)
+                """
+            ),
+            dedent(
+                """
+                def forward(self, pairs: list[tuple[int, int]]) -> int:
+                    return sum(k * v for k, v in pairs if v > 0)
+                """
+            ),
+            dedent(
+                """
+                def forward(self, matrix: list[list[int]]) -> int:
+                    return sum(val for row in matrix for val in row)
+                """
+            ),
+        ],
+    )
+    def test_generator_expression(self, source_code):
+        method_checker = MethodChecker(set())
+        method_checker.visit(ast.parse(source_code))
+        assert method_checker.errors == []
+
+    def test_generator_expression_undefined_name(self):
+        source_code = dedent(
+            """
+            def forward(self, items: list[int]) -> int:
+                return sum(x + unknown for x in items)
+            """
+        )
+        method_checker = MethodChecker(set())
+        method_checker.visit(ast.parse(source_code))
+        assert method_checker.errors == ["Name 'unknown' is undefined."]
