@@ -173,6 +173,14 @@ class TestModel:
         )
         assert agglomerated_stream_delta.token_usage.total_tokens == 1372
 
+    def test_agglomerate_stream_deltas_without_usage_returns_none(self):
+        from smolagents.models import ChatMessageStreamDelta, agglomerate_stream_deltas
+
+        message = agglomerate_stream_deltas(
+            [ChatMessageStreamDelta(content="ok", token_usage=None)]
+        )
+        assert message.token_usage is None
+
     @pytest.mark.parametrize(
         "model_id, stop_sequences, should_contain_stop",
         [

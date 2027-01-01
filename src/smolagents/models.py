@@ -228,8 +228,10 @@ def agglomerate_stream_deltas(
     accumulated_content = ""
     total_input_tokens = 0
     total_output_tokens = 0
+    saw_token_usage = False
     for stream_delta in stream_deltas:
         if stream_delta.token_usage:
+            saw_token_usage = True
             total_input_tokens += stream_delta.token_usage.input_tokens
             total_output_tokens += stream_delta.token_usage.output_tokens
         if stream_delta.content:
@@ -273,9 +275,13 @@ def agglomerate_stream_deltas(
             for tool_call_stream_delta in accumulated_tool_calls.values()
             if tool_call_stream_delta.function
         ],
-        token_usage=TokenUsage(
-            input_tokens=total_input_tokens,
-            output_tokens=total_output_tokens,
+        token_usage=(
+            TokenUsage(
+                input_tokens=total_input_tokens,
+                output_tokens=total_output_tokens,
+            )
+            if saw_token_usage
+            else None
         ),
     )
 
