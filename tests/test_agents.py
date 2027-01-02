@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from textwrap import dedent
 from threading import Event
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import MagicMock, patch
 
@@ -50,6 +51,7 @@ from smolagents.agents import (
     populate_template,
 )
 from smolagents.default_tools import DuckDuckGoSearchTool, FinalAnswerTool, PythonInterpreterTool, VisitWebpageTool
+from smolagents.local_python_executor import LocalPythonExecutor
 from smolagents.memory import (
     ActionStep,
     CallbackRegistry,
@@ -1707,6 +1709,160 @@ class TestMultiStepAgent:
         assert recreated_managed_agent.name == "managed_agent"
         assert recreated_managed_agent.description == "A managed agent for testing"
         assert recreated_managed_agent.max_steps == 5
+
+    def test_code_agent_cleanup_cleans_up_executor_and_managed_agents(self):
+        """Test that CodeAgent context exit cleans up both its executor and managed agents."""
+        events = []
+
+        class RecordingExecutor(LocalPythonExecutor):
+            def __init__(self, label):
+                super().__init__([])
+                self.label = label
+
+            def cleanup(self):
+                events.append(self.label)
+
+        managed = CodeAgent(
+            tools=[],
+            model=MagicMock(),
+            executor=RecordingExecutor("managed"),
+            name="managed",
+            description="Managed code agent",
+        )
+        manager = CodeAgent(
+            tools=[],
+            model=MagicMock(),
+            executor=RecordingExecutor("manager"),
+            managed_agents=[managed],
+        )
+
+        with manager:
+            pass
+
+        assert events == ["manager", "managed"]
+
+    def test_toolcalling_agent_context_manager_and_cleanup_managed_agents(self):
+        """Test ToolCallingAgent context manager, cleanup(), and GradioUI._delete_session integration."""
+        from smolagents.gradio_ui import GradioUI
+
+        cleaned = []
+
+        class RecordingExecutor(LocalPythonExecutor):
+            def cleanup(self):
+                cleaned.append("managed")
+
+        managed = CodeAgent(
+            tools=[],
+            model=MagicMock(),
+            executor=RecordingExecutor([]),
+            name="managed",
+            description="Managed code agent",
+        )
+        manager = ToolCallingAgent(tools=[], model=MagicMock(), managed_agents=[managed])
+
+        with manager:
+            pass
+
+        assert cleaned == ["managed"]
+
+        with patch("smolagents.gradio_ui._is_package_available", return_value=True):
+            ui = GradioUI(lambda: manager)
+        ui._delete_session({"agent": manager})
+
+        assert cleaned == ["managed", "managed"]
+
+    def test_cleanup_recurses_nested_managed_agents(self):
+        """Test that cleanup() recurses through multi-level managed agent hierarchies."""
+        cleaned = []
+
+        class RecordingExecutor(LocalPythonExecutor):
+            def cleanup(self):
+                cleaned.append("leaf")
+
+        leaf = CodeAgent(
+            tools=[],
+            model=MagicMock(),
+            executor=RecordingExecutor([]),
+            name="leaf",
+            description="Leaf agent",
+        )
+        middle = CodeAgent(
+            tools=[],
+            model=MagicMock(),
+            managed_agents=[leaf],
+            name="middle",
+            description="Middle agent",
+        )
+        root = ToolCallingAgent(tools=[], model=MagicMock(), managed_agents=[middle])
+
+        root.cleanup()
+
+        assert cleaned == ["leaf"]
+
+    def test_cleanup_continues_after_error(self):
+        """Test that cleanup() still cleans remaining resources when an earlier cleanup raises."""
+        called = []
+
+        class FailingExecutor(LocalPythonExecutor):
+            def cleanup(self):
+                called.append("manager")
+                raise RuntimeError("executor failed")
+
+        class RecordingExecutor(LocalPythonExecutor):
+            def __init__(self, label, fail=False):
+                super().__init__([])
+                self.label = label
+                self.fail = fail
+
+            def cleanup(self):
+                called.append(self.label)
+                if self.fail:
+                    raise RuntimeError(f"{self.label} failed")
+
+        # Case A: CodeAgent executor cleanup fails, managed agent still gets cleaned up.
+        managed_a = CodeAgent(
+            tools=[],
+            model=MagicMock(),
+            executor=RecordingExecutor("managed_a"),
+            name="managed_a",
+            description="Managed agent A",
+        )
+        manager_a = CodeAgent(
+            tools=[],
+            model=MagicMock(),
+            executor=FailingExecutor([]),
+            managed_agents=[managed_a],
+        )
+        with pytest.raises(RuntimeError, match="executor failed"):
+            manager_a.cleanup()
+        assert called == ["manager", "managed_a"]
+
+        # Case B: First managed agent cleanup fails, second managed agent still gets cleaned up.
+        called.clear()
+        first = CodeAgent(
+            tools=[],
+            model=MagicMock(),
+            executor=RecordingExecutor("first", fail=True),
+            name="first",
+            description="First managed agent",
+        )
+        second = CodeAgent(
+            tools=[],
+            model=MagicMock(),
+            executor=RecordingExecutor("second"),
+            name="second",
+            description="Second managed agent",
+        )
+        manager_b = ToolCallingAgent(tools=[], model=MagicMock(), managed_agents=[first, second])
+        with pytest.raises(RuntimeError, match="first failed"):
+            manager_b.cleanup()
+        assert called == ["first", "second"]
+
+    def test_cleanup_skips_managed_agent_without_cleanup(self):
+        """Test that cleanup() safely ignores managed agents without a cleanup() method."""
+        dummy_managed = SimpleNamespace(name="dummy", description="Dummy managed agent")
+        manager = ToolCallingAgent(tools=[], model=MagicMock(), managed_agents=[dummy_managed])
+        manager.cleanup()
 
     def test_from_dict_invalid_model_class(self):
         """Test that from_dict raises ValueError with helpful message for invalid model class."""

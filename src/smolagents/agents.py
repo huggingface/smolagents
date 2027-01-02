@@ -24,6 +24,7 @@ import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from contextvars import copy_context
 from dataclasses import dataclass
 from logging import getLogger
@@ -756,6 +757,19 @@ You have been provided with these additional arguments, that you can access dire
     def interrupt(self):
         """Interrupts the agent execution."""
         self.interrupt_switch = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.cleanup()
+
+    def cleanup(self):
+        """Clean up resources used by the agent and its managed agents."""
+        with ExitStack() as stack:
+            for managed_agent in reversed(list(self.managed_agents.values())):
+                if hasattr(managed_agent, "cleanup"):
+                    stack.callback(managed_agent.cleanup)
 
     def write_memory_to_messages(
         self,
@@ -1587,16 +1601,12 @@ class CodeAgent(MultiStepAgent):
         self.executor_kwargs: dict[str, Any] = executor_kwargs or {}
         self.python_executor = executor or self.create_python_executor()
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_value, traceback):
-        self.cleanup()
-
     def cleanup(self):
-        """Clean up resources used by the agent, such as the remote Python executor."""
-        if hasattr(self.python_executor, "cleanup"):
-            self.python_executor.cleanup()
+        """Clean up resources used by the agent, such as the remote Python executor, and its managed agents."""
+        with ExitStack() as stack:
+            stack.callback(super().cleanup)
+            if hasattr(getattr(self, "python_executor", None), "cleanup"):
+                stack.callback(self.python_executor.cleanup)
 
     def create_python_executor(self) -> PythonExecutor:
         if self.executor_type not in {"local", "blaxel", "e2b", "modal", "docker"}:
