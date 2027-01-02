@@ -176,6 +176,8 @@ class GoogleSearchTool(Tool):
         super().__init__()
         import os
 
+        if provider not in ("serpapi", "serper"):
+            raise ValueError(f"Unsupported GoogleSearchTool provider: {provider!r}. Expected 'serpapi' or 'serper'.")
         self.provider = provider
         if provider == "serpapi":
             self.organic_key = "organic_results"

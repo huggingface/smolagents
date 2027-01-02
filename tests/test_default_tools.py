@@ -12,6 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import os
 import unittest
 from unittest.mock import patch
 
@@ -20,6 +21,7 @@ import pytest
 from smolagents.agent_types import _AGENT_TYPE_MAPPING
 from smolagents.default_tools import (
     DuckDuckGoSearchTool,
+    GoogleSearchTool,
     PythonInterpreterTool,
     SpeechToTextTool,
     VisitWebpageTool,
@@ -252,3 +254,25 @@ def test_wikipedia_search(language, content_type, extract_format, query):
         assert len(result.split()) < 1000, "Summary mode should return a shorter text"
     if content_type == "text":
         assert len(result.split()) > 1000, "Full text mode should return a longer text"
+
+
+@pytest.mark.parametrize(
+    "provider,expected_api_key,expected_organic_key",
+    [
+        ("serpapi", "dummy-serpapi", "organic_results"),
+        ("serper", "dummy-serper", "organic"),
+    ],
+)
+def test_google_search_tool_supported_provider(provider, expected_api_key, expected_organic_key):
+    with patch.dict(os.environ, {"SERPAPI_API_KEY": "dummy-serpapi", "SERPER_API_KEY": "dummy-serper"}, clear=True):
+        tool = GoogleSearchTool(provider=provider)
+    assert tool.provider == provider
+    assert tool.api_key == expected_api_key
+    assert tool.organic_key == expected_organic_key
+
+
+@pytest.mark.parametrize("provider", ["serpai", "SERPAPI", "searchapi", ""])
+def test_google_search_tool_rejects_unsupported_provider(provider):
+    with patch.dict(os.environ, {"SERPAPI_API_KEY": "dummy-serpapi", "SERPER_API_KEY": "dummy-serper"}, clear=True):
+        with pytest.raises(ValueError, match="Unsupported GoogleSearchTool provider"):
+            GoogleSearchTool(provider=provider)
